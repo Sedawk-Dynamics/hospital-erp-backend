@@ -61,6 +61,7 @@ export async function buildPatientContext(
     imagingFiles,
     currentVisit,
     specialitiesData,
+    progressNote,
   ] =
     await Promise.all([
       prisma.visit.findMany({
@@ -161,6 +162,8 @@ export async function buildPatientContext(
         : Promise.resolve(null),
 
       visitId ? prisma.consultationSpecialtyData.findFirst({ where: { tenantId, visitId, patientId }, select: { data: true, speciality: true } }) : Promise.resolve(null),
+
+      visitId? prisma.progressNote.findFirst({where:{visitId,patientId},select:{objective:true,subjective:true,impressions:true,assessment:true,plan:true}}):Promise.resolve(null)
     ]);
 
   const age = ageFromDob(patient.dateOfBirth);
@@ -557,6 +560,33 @@ Produce a concise report with Findings and an Impression. If clinical context wa
       const fever = temp >= 50 ? temp >= 100.4 : temp >= 38;
       if (fever) abnormalVitalAlerts.push(`Temp ${temp}° (fever)`);
     }
+  }
+
+  if (progressNote) {
+    const obj = progressNote.objective as
+      | { vitalsSummary?: string; generalExamination?: string; investigations?: string }
+      | null;
+    const pln = progressNote.plan as
+      | { advice?: string; followUpDate?: string; followUpNotes?: string; referralNotes?: string }
+      | null;
+    const asText = (v: unknown): string =>
+      v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
+
+    const noteLines = [
+      '## PROGRESS NOTE (this visit)',
+      line('Subjective', asText(progressNote.subjective)),
+      line('General examination', obj?.generalExamination),
+      line('Investigations summary', obj?.investigations),
+      line('Vitals summary', obj?.vitalsSummary),
+      line('Impression', asText(progressNote.impressions)),
+      line('Assessment', asText(progressNote.assessment)),
+      line('Advice', pln?.advice),
+      line('Follow-up date', pln?.followUpDate),
+      line('Follow-up notes', pln?.followUpNotes),
+      line('Referral', pln?.referralNotes),
+    ].filter(Boolean);
+
+    if (noteLines.length > 1) sections.push(noteLines.join('\n'));
   }
 
   return {
