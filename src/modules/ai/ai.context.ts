@@ -62,6 +62,7 @@ export async function buildPatientContext(
     currentVisit,
     specialitiesData,
     progressNote,
+    imagingPng,
   ] =
     await Promise.all([
       prisma.visit.findMany({
@@ -163,7 +164,27 @@ export async function buildPatientContext(
 
       visitId ? prisma.consultationSpecialtyData.findFirst({ where: { tenantId, visitId, patientId }, select: { data: true, speciality: true } }) : Promise.resolve(null),
 
-      visitId? prisma.progressNote.findFirst({where:{visitId,patientId},select:{objective:true,subjective:true,impressions:true,assessment:true,plan:true}}):Promise.resolve(null)
+      visitId? prisma.progressNote.findFirst({where:{visitId,patientId},select:{objective:true,subjective:true,impressions:true,assessment:true,plan:true}}):Promise.resolve(null),
+
+      prisma.imagingAttachment.findMany({
+        where: {
+          tenantId,
+          deletedAt: null,
+          category: 'image',
+          imagingRequest: { patientId, tenantId },
+          imagingResult: { is: null }
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        select: {
+          fileName: true,
+          createdAt: true,
+          fileUrl: true,
+          imagingRequest: {
+            select: { imagingType: true, bodyPart: true },
+          },
+        },
+      }),
     ]);
 
   const age = ageFromDob(patient.dateOfBirth);
@@ -282,10 +303,30 @@ export async function buildPatientContext(
           const parser = new PDFParse({ data: buffer });
           const result = await parser.getText();
           text = result.text?.trim() ?? '';
+
+          if (text.length === 0) {
+            const pdfPrompt = `You are an experienced radiologist reviewing the uploaded imaging report (PDF). It may be a scanned document or image-only pages with no extractable text.
+
+STRICT RULES:
+- Base your report ONLY on what is visibly present in the document. Do not assume, infer, or invent any finding that is not clearly visible.
+- If the pages are unreadable or do not allow a confident assessment, say so explicitly ("not assessable" / "limited by…").
+- This is decision support only, not a final diagnosis.
+
+Extract and summarise the report's Findings and Impression. If the document contains a diagnostic image (e.g. an X-ray), describe the visible findings. End with: "AI-generated from an uploaded report; correlate clinically and confirm with a radiologist."`;
+
+            const pdfAnalyse = await callGeminiVisionImages({
+              prompt: pdfPrompt,
+              images: [{ data: buffer, mimetype: 'application/pdf' }],
+              feature: 'Imaging PDF analysis',
+              fallbackHint: 'Review the uploaded PDF manually.',
+            });
+            text = pdfAnalyse.text?.trim() || '(no text extracted; AI analysis unavailable)';
+          }
         } catch (err) {
+          logger.warn({ err, patientId, file: a.fileName }, 'Imaging PDF read/analysis skipped');
           text = '(could not read file)';
         }
-        return `- ${new Date(a.createdAt).toISOString().slice(0, 10)} ${a.imagingRequest.imagingType}${a.imagingRequest.bodyPart ? ` ${a.imagingRequest.bodyPart}` : ''} — ${a.fileName} (file: ${text})`;
+          return `- ${new Date(a.createdAt).toISOString().slice(0, 10)} ${a.imagingRequest.imagingType}${a.imagingRequest.bodyPart ? ` ${a.imagingRequest.bodyPart}` : ''} — ${a.fileName} (file: ${text})`;
       }
       ));
       sections.push('## IMAGING REPORTS ON FILE (extracted from uploaded files)\n' + fileLinks.join('\n\n'));
@@ -589,6 +630,51 @@ Produce a concise report with Findings and an Impression. If clinical context wa
     if (noteLines.length > 1) sections.push(noteLines.join('\n'));
   }
 
+
+  if (imagingPng.length) {
+    const mimeFor = (name: string): string => {
+      const ext = name.toLowerCase().split('.').pop() ?? '';
+      if (ext === 'png') return 'image/png';
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      if (ext === 'webp') return 'image/webp';
+      return 'image/png';
+    };
+
+    const fileLinks = await Promise.all(
+      imagingPng.map(async (a) => {
+        const filePath = path.join(UPLOAD_DIR, a.fileUrl.replace(/^\/uploads\//, ''));
+        const header = `${new Date(a.createdAt).toISOString().slice(0, 10)} ${a.imagingRequest.imagingType}${a.imagingRequest.bodyPart ? ` ${a.imagingRequest.bodyPart}` : ''} — ${a.fileName}`;
+        try {
+          const buffer = await fs.readFile(filePath);
+          const imagePrompt = `You are an experienced radiologist reviewing the uploaded medical image.
+
+STRICT RULES:
+- Base your report ONLY on what is visibly present in the image. Do not assume, infer, or invent any finding that is not clearly visible.
+- If image quality, projection, or field of view does not allow a confident assessment, say so explicitly ("not assessable" / "limited by…").
+- If no abnormality is visible, state "No acute abnormality detected" — do not manufacture findings.
+- This is decision support only, not a final diagnosis.
+
+Produce a concise report with Findings and an Impression. End with: "AI-generated from image only; correlate clinically and confirm with a radiologist."`;
+
+          const { text } = await callGeminiVisionImages({
+            prompt: imagePrompt,
+            images: [{ data: buffer, mimetype: mimeFor(a.fileName) }],
+            feature: 'Imaging image analysis',
+            fallbackHint: 'Review the uploaded image manually.',
+          });
+          return `- ${header}\n${(text?.trim() || '(no analysis produced)')}`;
+        } catch (err) {
+          logger.warn({ err, patientId, file: a.fileName }, 'Imaging image analysis skipped');
+          return `- ${header} (could not read image)`;
+        }
+      }),
+    );
+
+    sections.push(
+      '## IMAGING IMAGES AI ANALYSIS (uploaded images; decision support only)\n' +
+        fileLinks.join('\n\n'),
+    );
+  }
   return {
     patient: {
       id: patient.id,
