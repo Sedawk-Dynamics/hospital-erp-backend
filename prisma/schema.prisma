@@ -1550,6 +1550,7 @@ model Tenant {
   calculators                Calculator[]
   /// Gap #311: the latest GST-provider lookup of this hospital's own GSTIN.
   gstinVerification          GstinVerification?
+  mccdCertificates           MccdCertificate[]
 
   @@map("tenants")
 }
@@ -1976,6 +1977,7 @@ model User {
   counsellingSessionsCreated     CounsellingSession[]         @relation("CounsellingCreator")
   counsellingReferralsMade       CounsellingSession[]         @relation("CounsellingReferrer")
   trustedDevices                 PatientTrustedDevice[]
+  mccdCertificates               MccdCertificate[]
 
   @@unique([tenantId, email])
   @@map("users")
@@ -2417,6 +2419,7 @@ model Patient {
   medicoLegalRecords        MedicoLegalRecord[]
   intoxicationExams         IntoxicationExam[]
   counsellingSessions       CounsellingSession[]
+  mccdCertificates          MccdCertificate[]
 
   @@unique([tenantId, mrn])
   @@map("patients")
@@ -3113,6 +3116,7 @@ model Visit {
   admissionRequests    AdmissionRequest[]
   formSubmissions      HospitalFormSubmission[]
   insuranceCases       InsuranceCase[]
+  mccdCertificates     MccdCertificate[]
 
   @@map("visits")
 }
@@ -3171,6 +3175,7 @@ model Admission {
   emarSchedules        EmarSchedule[]
   formSubmissions      HospitalFormSubmission[]
   insuranceCases       InsuranceCase[]
+  mccdCertificates     MccdCertificate[]
 
   @@map("admissions")
 }
@@ -9641,6 +9646,56 @@ model ConsultationSpecialtyData {
 }
 
 
+model MccdCertificate {
+  id           String   @id @default(uuid())
+  tenantId     String   @map("tenant_id")
+  patientId    String   @map("patient_id")
+  visitId      String?  @map("visit_id")
+  admissionId  String?  @map("admission_id")
+
+  // Deceased identifiers
+  deceasedName   String   @map("deceased_name")
+  age            Int?
+  gender         String?
+  uhid           String?
+  ipdAdmissionNo String?  @map("ipd_admission_no")
+  dateOfDeath    DateTime? @map("date_of_death") @db.Date
+  timeOfDeath    String?  @map("time_of_death")        // HH:MM
+
+  // PART I — sequence of events
+  immediateCause           String? @map("immediate_cause")
+  immediateCauseInterval   String? @map("immediate_cause_interval")
+  antecedentCause          String? @map("antecedent_cause")
+  antecedentCauseInterval  String? @map("antecedent_cause_interval")
+  underlyingCause          String? @map("underlying_cause")
+  underlyingCauseInterval  String? @map("underlying_cause_interval")
+
+  // PART II
+  otherContributingConditions String? @map("other_contributing_conditions")
+
+  // Legal flags
+  mlcRegistered        Boolean @default(false) @map("mlc_registered")
+  policeIntimationSent Boolean @default(false) @map("police_intimation_sent")
+  maternalDeath        Boolean @default(false) @map("maternal_death")
+
+  // Certifier block
+  certifyingPractitioner String? @map("certifying_practitioner")
+  doctorRegistrationNo   String? @map("doctor_registration_no")
+  hospitalSeal           String? @map("hospital_seal")
+
+  // Audit
+  certifiedBy String?  @map("certified_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  patient   Patient    @relation(fields: [patientId], references: [id])
+  visit     Visit?     @relation(fields: [visitId], references: [id])
+  admission Admission? @relation(fields: [admissionId], references: [id])
+  certifier User?      @relation(fields: [certifiedBy], references: [id])
+
+  @@map("mccd_certificates")
+}
 
 
 

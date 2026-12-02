@@ -71,6 +71,7 @@ import { transcribeRoutes } from './transcribe/transcribe.route';
 import { counsellingRoutes } from './counselling/counselling.routes';
 import { icuRoute } from './icu/icu.routes';
 import { specialityRoute } from './speciality/speciality.route';
+import { mccdRoute } from './mccd/mccd.route';
 
 const apiRouter = Router();
 
@@ -204,6 +205,7 @@ apiRouter.use('/calculator',authenticate,userTierLimiter,calculatorRoute);
 apiRouter.use('/transcribe', authenticate, userTierLimiter, transcribeRoutes);
 apiRouter.use('/icu',authenticate,userTierLimiter,icuRoute);
 apiRouter.use('/speciality',authenticate,userTierLimiter,specialityRoute)
+apiRouter.use('/mccd', mccdRoute);
 
 export { apiRouter };
 

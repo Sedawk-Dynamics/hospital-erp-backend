@@ -19,8 +19,11 @@ import { PATIENT_CHAT_SYSTEM } from './ai.chat.service';
 import { getClinicalVersion, getOrBuildContext, getOrBuildGuidelineContext } from './ai.context-version';
 import { AppError } from '../../shared/appError';
 import { getPacsProvider } from '../imaging/pacs';
-import { image } from 'pdfkit';
 import { callGeminiVisionImages } from '../../services/gemini-vision';
+import { UPLOAD_DIR } from '../../services/upload.service';
+import { PDFParse } from 'pdf-parse';
+import path from 'path';
+import fs from 'fs/promises';
 
 // ============================================================================
 // Use Case 3 (Level 1): Platform-wide AI support chatbot — READ-ONLY + ROLE-AWARE.
@@ -326,15 +329,15 @@ export async function platformChat(
   };
 }
 
-export const getPatientSummary = async (tenantId: string, userId: string, patientId: string,visitId:string) => {
+export const getPatientSummary = async (tenantId: string, userId: string, patientId: string, visitId: string) => {
   await assertFeatureEnabled('patientChat', tenantId);
-  const { context, version } = await getOrBuildContext(tenantId, patientId,visitId);
+  const { context, version } = await getOrBuildContext(tenantId, patientId, visitId);
 
   let guidelines = '';
   let sources: { n: number; label: string; url: string }[] = [];
   if (process.env.CDSS_RAG_ENABLED !== 'false') {
     try {
-      const g = await getOrBuildGuidelineContext(tenantId,patientId,context.text,version);
+      const g = await getOrBuildGuidelineContext(tenantId, patientId, context.text, version);
       if (g) {
         guidelines = g.guidelines;
         sources = g.sources;
@@ -351,10 +354,10 @@ export const getPatientSummary = async (tenantId: string, userId: string, patien
     context.text,
     ...(guidelines
       ? [
-          '',
-          '=== CLINICAL GUIDELINES (prefer these for next-step suggestions and cite them inline with the number in double brackets, e.g. [[1]]) ===',
-          guidelines,
-        ]
+        '',
+        '=== CLINICAL GUIDELINES (prefer these for next-step suggestions and cite them inline with the number in double brackets, e.g. [[1]]) ===',
+        guidelines,
+      ]
       : []),
   ].join('\n');
 
@@ -362,29 +365,31 @@ export const getPatientSummary = async (tenantId: string, userId: string, patien
   // them (RAG disabled/unavailable) we still give next steps from the record.
   const nextStepsInstruction = guidelines
     ? 'End with suggested next steps (investigations, monitoring, follow-up). Prefer the CLINICAL ' +
-      'GUIDELINES above and cite each guideline-based step inline with its number in double brackets, ' +
-      'e.g. [[1]]. You may add further steps based on Indian national clinical guidelines/protocols ' +
-      '(ICMR, MoHFW, national health programmes); clearly distinguish cited guideline points from ' +
-      'general recommendations.'
+    'GUIDELINES above and cite each guideline-based step inline with its number in double brackets, ' +
+    'e.g. [[1]]. You may add further steps based on Indian national clinical guidelines/protocols ' +
+    '(ICMR, MoHFW, national health programmes); clearly distinguish cited guideline points from ' +
+    'general recommendations.'
     : 'End with suggested next steps (investigations, monitoring, follow-up) based on the patient ' +
-      'record and Indian national clinical guidelines, framed as suggestions for the clinician to confirm.';
+    'record and Indian national clinical guidelines, framed as suggestions for the clinician to confirm.';
 
   const { text, model, provider } = await generateText({
     system,
-    messages: [{ role: 'user', content:
-      "Summarise this patient's history and current clinical status. " +
-      'LEAD WITH the CURRENT VISIT: state today\'s presenting complaint first and center the ' +
-      'assessment on it, explicitly connecting any past history (diagnoses, labs, imaging, ' +
-      'medications) that is relevant to today\'s problem. Then cover demographics, ' +
-      'known diagnoses (with ICD codes), allergies, social and family history, the current ' +
-      'visit and vitals, current medications, and recent labs — highlighting any allergies or ' +
-      'abnormal values. Keep unrelated history as brief background. ' +
-      nextStepsInstruction + '\n' +
-      '\n' +
-      'STRICT: Use ONLY the data present in the patient record above. Do NOT invent, infer, ' +
-      'assume, or self-generate any value, diagnosis, medication, allergy, lab, vital or history. ' +
-      'If something is not in the record, state clearly that it is "Not recorded" rather than ' +
-      'guessing or filling it in.' }],
+    messages: [{
+      role: 'user', content:
+        "Summarise this patient's history and current clinical status. " +
+        'LEAD WITH the CURRENT VISIT: state today\'s presenting complaint first and center the ' +
+        'assessment on it, explicitly connecting any past history (diagnoses, labs, imaging, ' +
+        'medications) that is relevant to today\'s problem. Then cover demographics, ' +
+        'known diagnoses (with ICD codes), allergies, social and family history, the current ' +
+        'visit and vitals, current medications, and recent labs — highlighting any allergies or ' +
+        'abnormal values. Keep unrelated history as brief background. ' +
+        nextStepsInstruction + '\n' +
+        '\n' +
+        'STRICT: Use ONLY the data present in the patient record above. Do NOT invent, infer, ' +
+        'assume, or self-generate any value, diagnosis, medication, allergy, lab, vital or history. ' +
+        'If something is not in the record, state clearly that it is "Not recorded" rather than ' +
+        'guessing or filling it in.'
+    }],
   }, { tenantId });
 
   return {
@@ -399,7 +404,7 @@ export const getPatientSummary = async (tenantId: string, userId: string, patien
 }
 
 
-export const contextVersion=async(tenantId:string,patientId:string)=>{
+export const contextVersion = async (tenantId: string, patientId: string) => {
   const version = await getClinicalVersion(tenantId, patientId);
   return { version };
 };
@@ -416,45 +421,45 @@ export const getCdssSourcePath = async (sourceId: string) => {
 
 
 
-export const analyseImagingReport=async(tenantId:string,patientId:string,model?:string)=>{
-  const study=await prisma.dicomStudy.findFirst({
-    where:{tenantId,patientId,modality:{in:['CR','DX','XR']}},
-    orderBy:{studyDate:'desc'},
-    include:{
-      instances:true,
-      imagingResult:{
-        select:{
-          impression:true,
-          imagingRequest:{ select:{ clinicalIndication:true, bodyPart:true, imagingType:true } },
+export const analyseImagingReport = async (tenantId: string, patientId: string, model?: string) => {
+
+  const study = await prisma.dicomStudy.findFirst({
+    where: { tenantId, patientId, modality: { in: ['CR', 'DX', 'XR'] } },
+    orderBy: { studyDate: 'desc' },
+    include: {
+      instances: true,
+      imagingResult: {
+        select: {
+          impression: true,
+          imagingRequest: { select: { clinicalIndication: true, bodyPart: true, imagingType: true } },
         },
       },
     },
-  })
-  if(!study)throw new AppError('No X-ray study found',404);
+  });
 
-  const provider=getPacsProvider();
+  if (study) {
+    const provider = getPacsProvider();
+    const images: Buffer[] = [];
+    for (const img of study.instances) {
+      const png = await provider?.getInstancePreview?.(img.sopInstanceUid);
+      if (png) images.push(png);
+    }
+    if (images.length === 0) throw new AppError('No renderable images found', 404);
 
-  const images:Buffer[]=[];
-  for(const img of study.instances){
-    const png=await provider?.getInstancePreview?.(img.sopInstanceUid);
-    if(png)images.push(png);
-  }
-  if (images.length === 0) throw new AppError('No renderable images found', 404);
+    const imagingReportData = study.imagingResult;
+    const req = imagingReportData?.imagingRequest;
+    const contextLines = [
+      req?.imagingType ? `Study type: ${String(req.imagingType).replace(/_/g, ' ')}` : null,
+      req?.bodyPart ? `Body part: ${req.bodyPart}` : null,
+      req?.clinicalIndication ? `Clinical indication (why ordered): ${req.clinicalIndication}` : null,
+      imagingReportData?.impression ? `Radiologist's impression / findings: ${imagingReportData.impression}` : null,
+    ].filter(Boolean) as string[];
 
-  const imagingReportData  = study.imagingResult;
-  const req = imagingReportData?.imagingRequest;
-  const contextLines = [
-    req?.imagingType ? `Study type: ${String(req.imagingType).replace(/_/g, ' ')}` : null,
-    req?.bodyPart ? `Body part: ${req.bodyPart}` : null,
-    req?.clinicalIndication ? `Clinical indication (why ordered): ${req.clinicalIndication}` : null,
-    imagingReportData?.impression ? `Radiologist's impression / findings: ${imagingReportData.impression}` : null,
-  ].filter(Boolean) as string[];
+    const clinicalContext = contextLines.length
+      ? `\n\nCLINICAL CONTEXT PROVIDED BY THE HOSPITAL (background only — do NOT assume it is correct; still base your visual findings on the image itself and explicitly note any agreement or disagreement with the radiologist's note):\n${contextLines.map((l) => `- ${l}`).join('\n')}`
+      : '';
 
-  const clinicalContext = contextLines.length
-    ? `\n\nCLINICAL CONTEXT PROVIDED BY THE HOSPITAL (background only — do NOT assume it is correct; still base your visual findings on the image itself and explicitly note any agreement or disagreement with the radiologist's note):\n${contextLines.map((l) => `- ${l}`).join('\n')}`
-    : '';
-
-  const prompt=`You are an experienced radiologist reviewing the X-ray image(s) provided.
+    const prompt = `You are an experienced radiologist reviewing the X-ray image(s) provided.
 
 STRICT RULES:
 - Base your report ONLY on what is visibly present in the supplied image(s). Do not assume, infer, or invent any finding that is not clearly visible.
@@ -474,20 +479,148 @@ Produce the report in this structure:
 Be concise and factual. Never state a diagnosis the image cannot support.${clinicalContext}`;
 
 
-  const { text } = await callGeminiVisionImages({
-  prompt: prompt,
-  images: images.map(b => ({ data: b, mimetype: 'image/png' })),
-  feature: 'Imaging report analysis',
-  fallbackHint: 'Please review the images manually.',
-  model,
-});
-return {
-  summary: text,
-  images: images.map(b => `data:image/png;base64,${b.toString('base64')}`),
-  imageCount: images.length,
-  modality: study.modality ?? undefined,
+    const { text } = await callGeminiVisionImages({
+      prompt: prompt,
+      images: images.map(b => ({ data: b, mimetype: 'image/png' })),
+      feature: 'Imaging report analysis',
+      fallbackHint: 'Please review the images manually.',
+      model,
+    });
+    return {
+      summary: text,
+      images: images.map(b => `data:image/png;base64,${b.toString('base64')}`),
+      imageCount: images.length,
+      modality: study.modality ?? undefined,
+    };
+  }
+
+  const imagePng = await prisma.imagingAttachment.findMany({
+    where: {
+      tenantId,
+      deletedAt: null,
+      category: 'image',
+      imagingRequest: { patientId, tenantId },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 10,
+    select: {
+      fileName: true,
+      createdAt: true,
+      fileUrl: true,
+      imagingRequest: {
+        select: { imagingType: true, bodyPart: true },
+      },
+    },
+  })
+
+  if (imagePng.length) {
+    const mimeFor = (name: string): string => {
+      const ext = name.toLowerCase().split('.').pop() ?? '';
+      if (ext === 'png') return 'image/png';
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      if (ext === 'webp') return 'image/webp';
+      return 'image/png';
+    };
+
+    const imagePrompt = `You are an experienced radiologist reviewing the uploaded medical image.
+
+STRICT RULES:
+- Base your report ONLY on what is visibly present in the image. Do not assume, infer, or invent any finding that is not clearly visible.
+- If image quality, projection, or field of view does not allow a confident assessment, say so explicitly ("not assessable" / "limited by…").
+- If no abnormality is visible, state "No acute abnormality detected" — do not manufacture findings.
+- This is decision support only, not a final diagnosis.
+
+Produce a concise report with Findings and an Impression. End with: "AI-generated from image only; correlate clinically and confirm with a radiologist."`;
+
+    const summaries: string[] = [];
+    const dataUris: string[] = [];
+    for (const a of imagePng) {
+      const filePath = path.join(UPLOAD_DIR, a.fileUrl.replace(/^\/uploads\//, ''));
+      const header = `${new Date(a.createdAt).toISOString().slice(0, 10)} ${a.imagingRequest.imagingType}${a.imagingRequest.bodyPart ? ` ${a.imagingRequest.bodyPart}` : ''} — ${a.fileName}`;
+      try {
+        const buffer = await fs.readFile(filePath);
+        const mime = mimeFor(a.fileName);
+        const { text } = await callGeminiVisionImages({
+          prompt: imagePrompt,
+          images: [{ data: buffer, mimetype: mime }],
+          feature: 'Imaging image analysis',
+          fallbackHint: 'Review the uploaded image manually.',
+          model,
+        });
+        summaries.push(`### ${header}\n${text?.trim() || '(no analysis produced)'}`);
+        dataUris.push(`data:${mime};base64,${buffer.toString('base64')}`);
+      } catch (err) {
+        logger.warn({ err, patientId, file: a.fileName }, 'Imaging image analysis skipped');
+        summaries.push(`### ${header}\n(could not read image)`);
+      }
+    }
+    return { summary: summaries.join('\n\n'), images: dataUris, imageCount: dataUris.length };
+  }
+
+  // ── Uploaded PDF report attachments ──
+  const pdfReports = await prisma.imagingAttachment.findMany({
+    where: {
+      tenantId,
+      deletedAt: null,
+      category: 'report_pdf',
+      imagingRequest: { patientId, tenantId },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 10,
+    select: {
+      fileName: true,
+      createdAt: true,
+      fileUrl: true,
+      imagingRequest: { select: { imagingType: true, bodyPart: true } },
+    },
+  });
+
+  if (pdfReports.length) {
+    const pdfPrompt = `You are an experienced radiologist reviewing an uploaded imaging report (PDF). It may be a scanned document or image-only pages with no extractable text.
+
+STRICT RULES:
+- Base your report ONLY on what is visibly present in the document. Do not assume, infer, or invent findings.
+- If the pages are unreadable, say so explicitly.
+- This is decision support only, not a final diagnosis.
+
+Extract and summarise the report's Findings and Impression. If the document contains a diagnostic image, describe the visible findings. End with: "AI-generated from an uploaded report; correlate clinically and confirm with a radiologist."`;
+
+    const summaries: string[] = [];
+    for (const a of pdfReports) {
+      const filePath = path.join(UPLOAD_DIR, a.fileUrl.replace(/^\/uploads\//, ''));
+      const header = `${new Date(a.createdAt).toISOString().slice(0, 10)} ${a.imagingRequest.imagingType}${a.imagingRequest.bodyPart ? ` ${a.imagingRequest.bodyPart}` : ''} — ${a.fileName}`;
+      try {
+        const buffer = await fs.readFile(filePath);
+        let text = '';
+        try {
+          const parser = new PDFParse({ data: buffer });
+          const result = await parser.getText();
+          text = result.text?.trim() ?? '';
+        } catch {
+          text = '';
+        }
+        // Scanned / image-only PDF (no extractable text) → send to the vision model.
+        if (!text) {
+          const res = await callGeminiVisionImages({
+            prompt: pdfPrompt,
+            images: [{ data: buffer, mimetype: 'application/pdf' }],
+            feature: 'Imaging PDF analysis',
+            fallbackHint: 'Review the uploaded PDF manually.',
+            model,
+          });
+          text = res.text?.trim() || '(no text extracted; AI analysis unavailable)';
+        }
+        summaries.push(`### ${header}\n${text}`);
+      } catch (err) {
+        logger.warn({ err, patientId, file: a.fileName }, 'Imaging PDF analysis skipped');
+        summaries.push(`### ${header}\n(could not read file)`);
+      }
+    }
+    return { summary: summaries.join('\n\n'), images: [], imageCount: 0 };
+  }
+
+  throw new AppError('No imaging found for this patient', 404);
 };
-}
 
 
 
