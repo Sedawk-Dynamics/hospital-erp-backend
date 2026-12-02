@@ -22,6 +22,7 @@ import { itemTaxContext, supplyKindForInventoryCategory } from '../../shared/gst
 import { describeSlabs, isLegalSlabRate, loadGstSlabs, slabsOn, type GstSlabWindow } from '../../shared/gst-slabs';
 import { getHsnGstRows, matchHsnGst, normalizeHsn } from '../drug-master/drug-master.service';
 import { recordItemRateChange } from '../gst/gst-rate-log';
+import { medicineRateRuleReason } from '../gst/medicine-rate-rule';
 import { GST_RATE_EDIT_ROLES, rateSourceLabel } from '../gst/gst-retired-rate';
 import { gtinVariants } from './pharmacy.barcode';
 import { formatDrugQty, UNIT_SELECT } from './pharmacy.units';
@@ -52,7 +53,7 @@ function whyIllegal(slabs: GstSlabWindow[], rate: number): string {
 }
 
 const DRUG_SELECT = {
-  id: true, drugName: true, strength: true, manufacturer: true, category: true,
+  id: true, drugName: true, genericName: true, composition: true, strength: true, manufacturer: true, category: true,
   hsnCode: true, taxPercent: true, gstTreatment: true, gtin: true, casePackGtin: true,
   manufacturerCode: true, isActive: true, ...UNIT_SELECT,
 } as const;
@@ -255,6 +256,16 @@ function nextTreatment(drug: DrugRow, rate: number): { treatment: string | null;
 
 const sameRate = (a: unknown, b: number) => a != null && Math.abs(Number(a) - b) < 0.005;
 
+/** What rule A3 (#262) needs to judge a rate this list would give a medicine. */
+const a3Input = (d: DrugRow, rate: number, treatment: string | null) => ({
+  hsnCode: d.hsnCode,
+  taxPercent: rate,
+  gstTreatment: treatment,
+  drugName: d.drugName,
+  genericName: d.genericName,
+  composition: d.composition,
+});
+
 export async function previewGstRateList(tenantId: string, roles: string[], input: { rows: RateListRow[] }) {
   assertGstRateEditor(roles);
   const ctx = await loadContext(tenantId);
@@ -306,6 +317,8 @@ export async function previewGstRateList(tenantId: string, roles: string[], inpu
   const decide = (d: DrugRow, rate: number): { change?: RateListChange; unchanged?: boolean; error?: string } => {
     const t = nextTreatment(d, rate);
     if (t.error) return { error: t.error };
+    const ruleA3 = medicineRateRuleReason(a3Input(d, rate, t.treatment));
+    if (ruleA3) return { error: ruleA3 };
     const same = sameRate(d.taxPercent, rate) && (t.treatment ?? null) === (d.gstTreatment ?? null);
     // A medicine already at 0% by its own exempt/nil treatment is unchanged too.
     const alreadyNil = rate === 0 && d.gstTreatment != null && d.gstTreatment !== 'taxable';
@@ -549,6 +562,8 @@ export async function applyGstRateList(
     }
     const t = nextTreatment(drug, rate);
     if (t.error) { skip(t.error, drug.drugName); continue; }
+    const ruleA3 = medicineRateRuleReason(a3Input(drug, rate, t.treatment));
+    if (ruleA3) { skip(ruleA3, drug.drugName); continue; }
 
     const movedTreatment = (t.treatment ?? null) !== (drug.gstTreatment ?? null);
     // Conditional on the rate it was previewed at, so a concurrent edit wins.

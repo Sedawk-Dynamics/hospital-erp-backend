@@ -19,6 +19,7 @@ import {
   type SectionBlock,
 } from './drug-catalog.normalize';
 import { getReleaseStatus } from './drug-catalog.release';
+import { assertMedicineRateAllowed } from '../gst/medicine-rate-rule';
 import { gtinVariants, normalizeGtin } from '../pharmacy/pharmacy.barcode';
 import type {
   SearchDrugMasterQuery,
@@ -283,6 +284,15 @@ export async function createDrugMaster(
   if (!data.gstTreatment || data.gstTreatment === 'taxable') {
     await assertLegalSlab(data.gstRate, `"${data.name}"`);
   }
+  // #262 rule A3: a 3004 medicine is 5%, or 0% only when named in Annexure I.
+  assertMedicineRateAllowed({
+    hsnCode: data.hsnCode,
+    taxPercent: data.gstRate,
+    gstTreatment: data.gstTreatment,
+    drugName: data.name,
+    genericName: data.genericName,
+    composition: (data as { saltComposition?: string | null }).saltComposition,
+  });
   await assertDrugMasterGtinUnique(data.gtin, data.casePackGtin);
 
   const aliases = data.aliases ?? [];
@@ -392,6 +402,19 @@ export async function updateDrugMaster(
       (nextTreatment ?? null) !== (existing.gstTreatment ?? null);
     if (moved && (!nextTreatment || nextTreatment === 'taxable')) {
       await assertLegalSlab(nextRate, `"${data.name ?? existing.name}"`);
+    }
+    // #262 rule A3, judged whenever the rate, the treatment or the HSN moves.
+    const nextHsn = data.hsnCode !== undefined ? data.hsnCode : existing.hsnCode;
+    if (moved || (nextHsn ?? null) !== (existing.hsnCode ?? null)) {
+      const salt = (data as { saltComposition?: string | null }).saltComposition;
+      assertMedicineRateAllowed({
+        hsnCode: nextHsn,
+        taxPercent: nextRate,
+        gstTreatment: nextTreatment,
+        drugName: data.name ?? existing.name,
+        genericName: data.genericName !== undefined ? data.genericName : existing.genericName,
+        composition: salt !== undefined ? salt : existing.saltComposition,
+      });
     }
   }
 

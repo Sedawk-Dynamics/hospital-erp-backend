@@ -41,9 +41,11 @@ describe('recordItemRateChange', () => {
 
 describe('save paths pass the typed reason into the audit row', () => {
   it('formulary drug edit records the form\'s gstRateReason, not the generic text', async () => {
+    // Not under 3004: a 3004 medicine may only be 5% (or 0% if named in
+    // Annexure I), and this test is about the logged reason, not the rate rule.
     const existing = {
       id: 'd1', tenantId: TENANT, drugName: 'QALOC20', category: 'drug', taxPercent: 5,
-      hsnCode: '3004', gstTreatment: 'taxable', gtin: null, casePackGtin: null,
+      hsnCode: '9018', gstTreatment: 'taxable', gtin: null, casePackGtin: null,
     };
     (prisma.drugFormulary.findFirst as any).mockResolvedValue(existing);
     (prisma.drugFormulary.update as any).mockResolvedValue({ ...existing, taxPercent: 12 });

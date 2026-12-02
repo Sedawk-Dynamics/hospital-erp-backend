@@ -141,10 +141,20 @@ describe('262 — rate list preview', () => {
   it('an HSN row reaches only medicines on a retired rate, after the named rows', async () => {
     const r = await preview([
       { hsnCode: '3004', gstPercent: 5 },
-      { drugName: 'Oldcillin', gstPercent: 18 },
+      { drugName: 'Oldcillin', gstPercent: 5 },
     ]);
     expect(r.rows[0]!.changes.map((c) => c.drugId)).toEqual(['old2']); // not old (own row), not nutra at 18%, not ok at 5%
-    expect(r.rows[1]!.changes[0]).toMatchObject({ drugId: 'old', newRate: 18 });
+    expect(r.rows[1]!.changes[0]).toMatchObject({ drugId: 'old', newRate: 5 });
+  });
+
+  it('refuses a rate rule A3 does not allow on a 3004 medicine: only 5%, or 0% for Annexure I', async () => {
+    const r = await preview([
+      { drugName: 'Oldcillin', gstPercent: 18 },
+      { drugName: 'Oldmycin', gstPercent: 0 },
+    ]);
+    expect(r.rows.map((x) => x.changes.length)).toEqual([0, 0]);
+    expect(r.rows[0]!.message).toMatch(/"Oldcillin" is under HSN 30049099: .*18% is not allowed/);
+    expect(r.rows[1]!.message).toMatch(/0% is only for the medicines named in Annexure I/);
   });
 
   it('refuses two rows that set one medicine differently', async () => {
@@ -213,10 +223,24 @@ describe('262 — applying the confirmed rows', () => {
     p.drugFormulary.updateMany.mockResolvedValueOnce({ count: 0 });
     const r = await apply([
       { drugId: 'old', gstPercent: 5, expectedRate: 12 },
-      { drugId: 'old2', gstPercent: 0, expectedRate: 12 },
+      // No HSN, so rule A3 does not apply and a nil rate may be set.
+      { drugId: 'ten', gstPercent: 0, expectedRate: 10 },
     ]);
     expect(r.skipped[0]!.reason).toMatch(/Edited by somebody else/);
     expect(p.drugFormulary.updateMany.mock.calls[1][0].data).toMatchObject({ taxPercent: 0, gstTreatment: 'nil_rated', gstTreatmentSource: 'manual' });
+  });
+
+  it('re-checks rule A3 when applying, and writes nothing it refuses', async () => {
+    const r = await apply([
+      { drugId: 'old', gstPercent: 18, expectedRate: 12 },
+      { drugId: 'old2', gstPercent: 0, expectedRate: 12 },
+    ]);
+    expect(r.appliedCount).toBe(0);
+    expect(r.skipped.map((s) => s.reason)).toEqual([
+      expect.stringMatching(/18% is not allowed/),
+      expect.stringMatching(/only for the medicines named in Annexure I/),
+    ]);
+    expect(p.drugFormulary.updateMany).not.toHaveBeenCalled();
   });
 
   it('needs a reason and at least one row', async () => {

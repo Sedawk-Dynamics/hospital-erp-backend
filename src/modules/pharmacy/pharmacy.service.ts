@@ -9,6 +9,7 @@ import {
   assertMasterRateLegal, assertResolvedRateLegal, illegalRateReason, purchaseRateWarning,
   retiredRateError, retiredRateMessage, ILLEGAL_RATE_CODE, type RetiredRateItem,
 } from '../gst/gst-retired-rate';
+import { assertMedicineRateAllowed, medicineRateRuleReason, MEDICINE_RATE_CODE } from '../gst/medicine-rate-rule';
 import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
@@ -458,6 +459,15 @@ export async function createFormularyItem(
   if (!data.gstTreatment || data.gstTreatment === 'taxable') {
     await assertMasterRateLegal(data.taxPercent, `"${data.drugName}"`);
   }
+  // #262 rule A3: a 3004 medicine is 5%, or 0% only when named in Annexure I.
+  assertMedicineRateAllowed({
+    hsnCode: (data as any).hsnCode,
+    taxPercent: data.taxPercent,
+    gstTreatment: data.gstTreatment,
+    drugName: data.drugName,
+    genericName: data.genericName,
+    composition: (data as any).composition,
+  });
   await assertFormularyGtinUnique(tenantId, (data as any).gtin, (data as any).casePackGtin);
   // G1 duplicate guard: unless the user explicitly forced creation, refuse to
   // silently add a new row when a high-confidence near-duplicate already exists
@@ -1359,6 +1369,21 @@ export async function commitInward(
               ILLEGAL_RATE_CODE,
             );
           }
+          // #262 rule A3: the same for a legal rate that a medicine may not carry.
+          const a3 = medicineRateRuleReason({
+            hsnCode: effHsn,
+            taxPercent: createGst,
+            drugName: master?.name ?? line.drugName,
+            genericName: line.genericName ?? master?.genericName,
+            composition: line.composition ?? master?.saltComposition,
+          });
+          if (a3) {
+            throw AppError.badRequest(
+              `${a3} Add the medicine at 5% first, then map this line to it — ` +
+                "the batch will keep the rate on the supplier's document.",
+              MEDICINE_RATE_CODE,
+            );
+          }
         }
         const created = await createFormularyItem(tenantId, roles, {
           drugName: master?.name ?? line.drugName,
@@ -1606,6 +1631,15 @@ export async function importFormularyItem(
   if (!master.gstTreatment || master.gstTreatment === 'taxable') {
     await assertMasterRateLegal(master.gstRate, `"${master.name}" in the drug catalogue`);
   }
+  // #262 rule A3, on the rate the import copies across.
+  assertMedicineRateAllowed({
+    hsnCode: master.hsnCode,
+    taxPercent: master.gstRate,
+    gstTreatment: master.gstTreatment,
+    drugName: master.name,
+    genericName: master.genericName,
+    composition: master.saltComposition,
+  });
 
   // Prefer the catalog's stored numeric pack size; fall back to resolving it
   // from the free-text label (with a sensible strip default for solids) so the
@@ -2277,6 +2311,19 @@ export async function updateFormularyItem(
       (nextTreatment ?? null) !== (existing.gstTreatment ?? null);
     if (moved && (!nextTreatment || nextTreatment === 'taxable')) {
       await assertMasterRateLegal(nextRate, `"${data.drugName ?? existing.drugName}"`);
+    }
+    // #262 rule A3, judged whenever the rate, the treatment or the HSN moves:
+    // moving an 18% item under 3004 breaks the rule as surely as typing 18%.
+    const nextHsn = (data as any).hsnCode !== undefined ? (data as any).hsnCode : existing.hsnCode;
+    if (moved || (nextHsn ?? null) !== (existing.hsnCode ?? null)) {
+      assertMedicineRateAllowed({
+        hsnCode: nextHsn,
+        taxPercent: nextRate,
+        gstTreatment: nextTreatment,
+        drugName: data.drugName ?? existing.drugName,
+        genericName: data.genericName !== undefined ? data.genericName : existing.genericName,
+        composition: (data as any).composition !== undefined ? (data as any).composition : existing.composition,
+      });
     }
   }
   if ((data as any).minStock !== undefined) updateData.minStock = (data as any).minStock;
