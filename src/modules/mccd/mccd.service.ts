@@ -1,6 +1,6 @@
-import { prisma } from "@/config/database"
+import { prisma } from "../../config/database"
 import { AddMccdInput } from "./mccd.validation"
-import { AppError } from "@/shared/appError";
+import { AppError } from "../../shared/appError";
 
 export const addForm = async (tenantId: string, input: AddMccdInput) => {
   const newForm = await prisma.mccdCertificate.create({

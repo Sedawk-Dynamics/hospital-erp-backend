@@ -1,6 +1,6 @@
-import { sendResponse } from "@/shared/apiResponse";
-import { mergePrefixFirst } from "@/shared/medicine-search-rank";
-import { AuthenticatedRequest } from "@/shared/types";
+import { sendResponse } from "../../shared/apiResponse";
+import { mergePrefixFirst } from "../../shared/medicine-search-rank";
+import { AuthenticatedRequest } from "../../shared/types";
 import { Request, Response } from "express";
 import { NextFunction } from "express";
 import * as mccdService from './mccd.service';

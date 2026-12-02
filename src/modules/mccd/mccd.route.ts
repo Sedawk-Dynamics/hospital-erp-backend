@@ -1,7 +1,7 @@
-import { authenticate } from "@/middleware/authenticate";
+import { authenticate } from "../../middleware/authenticate";
 import { Router } from "express";
 import * as mccdController from './mccd.controller';
-import { validate } from "@/middleware/validate";
+import { validate } from "../../middleware/validate";
 import { addMccdSchema } from "./mccd.validation";
 
 export const mccdRoute=Router();
