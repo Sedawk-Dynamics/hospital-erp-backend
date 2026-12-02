@@ -138,7 +138,6 @@ export async function buildPatientContext(
           deletedAt: null,
           category: 'report_pdf',
           imagingRequest: { patientId, tenantId },
-          imagingResult: { is: null }
         },
         orderBy: { createdAt: 'desc' },
         take: 10,
@@ -172,7 +171,6 @@ export async function buildPatientContext(
           deletedAt: null,
           category: 'image',
           imagingRequest: { patientId, tenantId },
-          imagingResult: { is: null }
         },
         orderBy: { createdAt: 'desc' },
         take: 10,

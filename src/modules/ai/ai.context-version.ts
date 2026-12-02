@@ -29,6 +29,7 @@ export async function getClinicalVersion(
     personalHistory,
     familyHistory,
     vital,
+    imagingAttachment
   ] = await Promise.all([
     prisma.patientAllergy.aggregate({
       where: { patientId },
@@ -98,6 +99,11 @@ export async function getClinicalVersion(
       _max: { recordedAt: true },
       _count: true,
     }),
+    prisma.imagingAttachment.aggregate({
+      where:{tenantId,imagingRequest:{patientId,tenantId}},
+      _max:{updatedAt:true,deletedAt:true},
+      _count:true
+    })
   ]);
 
   const times: Array<Date | null> = [
@@ -116,6 +122,8 @@ export async function getClinicalVersion(
     personalHistory._max.updatedAt,
     familyHistory._max.updatedAt,
     vital._max.recordedAt,
+    imagingAttachment._max.updatedAt,
+    imagingAttachment._max.deletedAt
   ];
   const maxTs = times.reduce<Date | null>(
     (acc, t) => (t && (!acc || t > acc) ? t : acc),
@@ -136,7 +144,8 @@ export async function getClinicalVersion(
     dicomStudy._count +
     personalHistory._count +
     familyHistory._count +
-    vital._count;
+    vital._count+
+    imagingAttachment._count;
 
   const version = `${maxTs ? maxTs.toISOString() : '0'}:${total}`;
 
