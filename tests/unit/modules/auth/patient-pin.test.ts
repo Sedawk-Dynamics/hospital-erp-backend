@@ -14,6 +14,7 @@ import { deviceLabel, patientPinService, PIN_MAX_ATTEMPTS } from '../../../../sr
 import { usersService } from '../../../../src/modules/users/users.service';
 import { AppError } from '../../../../src/shared/appError';
 import { addPatient, addUser, db, installFakeDb, installFakeRedis, loggedText, sandboxCode, store, tenants } from './patient-auth.fakes';
+import { FIXED_OTP_CODE } from '../../../../src/shared/one-time-code';
 
 const PHONE = '+919000000011';
 const PIN = '480193';
@@ -35,7 +36,7 @@ let patient: Record<string, any>;
 
 async function otpLogin() {
   await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
-  return authService.loginWithPhoneOtp({ phone: PHONE, otp: sandboxCode(), intent: 'login' });
+  return authService.loginWithPhoneOtp({ phone: PHONE, otp: FIXED_OTP_CODE, intent: 'login' });
 }
 async function setUpDevice(pin = PIN, deviceToken?: string) {
   const { pinSetupToken } = await otpLogin();
@@ -107,10 +108,10 @@ describe('setting a PIN', () => {
 
   it('a fresh code works instead, and a sign-in code does not', async () => {
     await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
-    await expectFailure(patientPinService.setPin(patient.id, { pin: PIN, code: sandboxCode() }), 400, 'OTP_EXPIRED');
+    await expectFailure(patientPinService.setPin(patient.id, { pin: PIN, code: FIXED_OTP_CODE }), 400, 'OTP_EXPIRED');
     const receipt = await patientPinService.requestSetupCode(patient.id);
-    expect(receipt).toMatchObject({ channel: 'sms', sentTo: '+91 ******0011' });
-    const code = sandboxCode();
+    expect(receipt).toMatchObject({ channel: 'fixed', sentTo: '+91 ******0011' });
+    const code = FIXED_OTP_CODE;
     await expectFailure(authService.loginWithPhoneOtp({ phone: PHONE, otp: code }), 400, 'OTP_EXPIRED');
     expect((await patientPinService.setPin(patient.id, { pin: PIN, code })).deviceToken).toBeTruthy();
   });
@@ -146,7 +147,7 @@ describe('setting a PIN', () => {
     const other = addUser({ roles: ['patient'], phone: '9000000022' });
     nextMinute();
     await patientPinService.requestSetupCode(other.id);
-    await patientPinService.setPin(other.id, { pin: PIN, code: sandboxCode(), deviceToken: second.deviceToken });
+    await patientPinService.setPin(other.id, { pin: PIN, code: FIXED_OTP_CODE, deviceToken: second.deviceToken });
     expect((await pinLogin(second.deviceToken, '730264')).user.id).toBe(patient.id);
   });
 

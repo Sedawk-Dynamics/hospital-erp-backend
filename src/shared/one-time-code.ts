@@ -6,7 +6,9 @@ import { AppError } from './appError';
 // ---------------------------------------------------------------------------
 // One-time codes: one implementation for every place that sends one.
 //
-//   - 6 random digits from crypto.randomInt.
+//   - Patient codes (sign-in, sign-up, PIN setup) are always FIXED_OTP_CODE and
+//     are not sent, so they have no resend wait or send limit. Every other code
+//     is 6 random digits from crypto.randomInt.
 //   - Redis holds an HMAC only, bound to purpose + subject + binding (the phone
 //     number) + the challenge id, so a code issued for one thing cannot be used
 //     for another, or for another number.
@@ -18,6 +20,21 @@ import { AppError } from './appError';
 // ---------------------------------------------------------------------------
 
 export type OtpPurpose = 'patient-login' | 'patient-signup' | 'patient-auth' | 'pin-setup' | 'phone-change';
+
+/**
+ * The one code every patient uses (decision of 1 Dec 2026, which brings back
+ * the single code that the 27 Nov change had replaced with random codes).
+ * Phone change keeps a random, delivered code: it proves a NEW number, and
+ * staff use it too.
+ */
+export const FIXED_OTP_CODE = '123123';
+const FIXED_CODE_PURPOSES: ReadonlySet<OtpPurpose> = new Set<OtpPurpose>([
+  'patient-login',
+  'patient-signup',
+  'patient-auth',
+  'pin-setup',
+]);
+export const usesFixedCode = (purpose: OtpPurpose): boolean => FIXED_CODE_PURPOSES.has(purpose);
 
 export const OTP_TTL_SECONDS = 5 * 60;
 export const OTP_MAX_ATTEMPTS = 5;
@@ -75,15 +92,20 @@ export async function issueOtp(p: {
   data?: Record<string, unknown>;
 }): Promise<string> {
   const ttl = p.ttlSeconds ?? OTP_TTL_SECONDS;
+  const fixed = usesFixedCode(p.purpose);
 
-  const cooldown = await redis.set(cooldownKey(p.purpose, p.subject), '1', 'EX', OTP_RESEND_SECONDS, 'NX');
-  if (cooldown !== 'OK') {
-    throw new AppError('Please wait a minute before asking for another code', 429, 'OTP_COOLDOWN');
+  // A fixed code is never sent, so there is nothing to space out or ration.
+  // Wrong guesses are still counted below and by the caller's lockout.
+  if (!fixed) {
+    const cooldown = await redis.set(cooldownKey(p.purpose, p.subject), '1', 'EX', OTP_RESEND_SECONDS, 'NX');
+    if (cooldown !== 'OK') {
+      throw new AppError('Please wait a minute before asking for another code', 429, 'OTP_COOLDOWN');
+    }
+    await countSend(`otp-sends-h:${p.limitSubject}`, 60 * 60, OTP_SENDS_PER_HOUR);
+    await countSend(`otp-sends-d:${p.limitSubject}`, 24 * 60 * 60, OTP_SENDS_PER_DAY);
   }
-  await countSend(`otp-sends-h:${p.limitSubject}`, 60 * 60, OTP_SENDS_PER_HOUR);
-  await countSend(`otp-sends-d:${p.limitSubject}`, 24 * 60 * 60, OTP_SENDS_PER_DAY);
 
-  const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+  const code = fixed ? FIXED_OTP_CODE : crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
   const id = crypto.randomBytes(16).toString('hex');
   const stored: StoredChallenge = {
     id,

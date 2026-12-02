@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Patient phone sign-in: a real one-time code, only ever for patient accounts.
+// Patient phone sign-in: the fixed code 123123 (nothing is sent), only ever for
+// patient accounts. It still has to be asked for, expires and works once.
 
 vi.mock('otplib', () => ({ authenticator: { verify: vi.fn(() => false), generateSecret: vi.fn(), keyuri: vi.fn() } }));
 vi.mock('../../../../src/services/email.service', () => ({ sendEmail: vi.fn(async () => true) }));
@@ -15,7 +16,7 @@ import { authService } from '../../../../src/modules/auth/auth.service';
 import { requestOtpSchema, verifyOtpSchema } from '../../../../src/modules/auth/auth.validation';
 import { sendEmail } from '../../../../src/services/email.service';
 import { AppError } from '../../../../src/shared/appError';
-import { OTP_MAX_ATTEMPTS, OTP_SENDS_PER_HOUR, OTP_TTL_SECONDS } from '../../../../src/shared/one-time-code';
+import { FIXED_OTP_CODE, OTP_MAX_ATTEMPTS, OTP_SENDS_PER_HOUR, OTP_TTL_SECONDS } from '../../../../src/shared/one-time-code';
 import {
   addPatient,
   addUser,
@@ -24,7 +25,6 @@ import {
   installFakeRedis,
   loggedText,
   otherCode,
-  sandboxCode,
   store,
   tenants,
 } from './patient-auth.fakes';
@@ -51,7 +51,7 @@ const login = (otp: string, over: object = {}) =>
   authService.loginWithPhoneOtp({ phone: PHONE, otp, intent: 'login', ...over });
 async function codeFor(phone = PHONE, intent: 'login' | 'signup' | undefined = 'login') {
   await authService.requestPhoneOtp({ phone, intent });
-  return sandboxCode();
+  return FIXED_OTP_CODE;
 }
 const nextMinute = () => vi.setSystemTime(Date.now() + 61_000);
 
@@ -73,18 +73,22 @@ afterEach(() => {
 describe('the code itself', () => {
   beforeEach(() => void addUser({ roles: ['patient'], phone: '9000000011' }));
 
-  it('never accepts the old fixed code', async () => {
-    vi.spyOn(crypto, 'randomInt').mockImplementation((() => 654087) as never);
-    await expectFailure(login('123123'), 400, 'OTP_EXPIRED'); // none sent
+  it('is the fixed code 123123, accepted only once it has been asked for', async () => {
+    const randomInt = vi.spyOn(crypto, 'randomInt');
+    expect(FIXED_OTP_CODE).toBe('123123');
+    await expectFailure(login(FIXED_OTP_CODE), 400, 'OTP_EXPIRED'); // not asked for yet
     await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
-    await expectFailure(login('123123'), 400, 'OTP_INVALID');
-    expect((await login('654087')).accessToken).toBeTruthy();
+    await expectFailure(login('654087'), 400, 'OTP_INVALID');
+    expect((await login(FIXED_OTP_CODE)).accessToken).toBeTruthy();
+    expect(randomInt).not.toHaveBeenCalled();
   });
 
-  it('keeps only a hash, for five minutes, and returns only channel and masked destination', async () => {
+  it('keeps only a hash, for five minutes, sends nothing, and returns only channel and masked number', async () => {
     const res = await authService.requestPhoneOtp({ phone: '90000 00011', intent: 'login' });
-    const code = sandboxCode();
-    expect(res).toEqual({ channel: 'sms', sentTo: '+91 ******0011', expiresInSeconds: OTP_TTL_SECONDS, resendInSeconds: 60 });
+    const code = FIXED_OTP_CODE;
+    expect(res).toEqual({ channel: 'fixed', sentTo: '+91 ******0011', expiresInSeconds: OTP_TTL_SECONDS, resendInSeconds: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(loggedText()).not.toContain('SANDBOX');
     const dump = JSON.stringify([...store.entries()]);
     expect(dump).not.toContain(code);
     expect(dump).not.toContain('9000000011');
@@ -146,17 +150,10 @@ describe('the code itself', () => {
     await expectFailure(login(code, { intent: 'signup' }), 400, 'OTP_INVALID');
   });
 
-  it('has a 60-second resend cooldown and an hourly limit per phone', async () => {
-    await codeFor();
-    await expectFailure(codeFor(), 429, 'OTP_COOLDOWN');
-    for (let i = 1; i < OTP_SENDS_PER_HOUR; i++) {
-      nextMinute();
-      await codeFor();
-    }
-    nextMinute();
-    await expectFailure(codeFor(), 429, 'OTP_SEND_LIMIT');
-    // Switching to signup does not give a fresh budget.
-    await expectFailure(codeFor(PHONE, 'signup'), 429, 'OTP_SEND_LIMIT');
+  it('has no resend wait or send limit, since nothing is sent', async () => {
+    for (let i = 0; i < OTP_SENDS_PER_HOUR + 2; i++) await codeFor();
+    await codeFor(PHONE, 'signup');
+    expect((await login(FIXED_OTP_CODE)).accessToken).toBeTruthy();
   });
 
   it('locks the phone after repeated wrong codes across several codes', async () => {
@@ -170,14 +167,11 @@ describe('the code itself', () => {
     await expectFailure(login(code), 429, 'ACCOUNT_LOCKED');
   });
 
-  it('a new code replaces the old one', async () => {
-    const randomInt = vi.spyOn(crypto, 'randomInt');
-    randomInt.mockImplementationOnce((() => 111222) as never).mockImplementationOnce((() => 333444) as never);
-    const first = await codeFor();
-    nextMinute();
-    const second = await codeFor();
-    await expectFailure(login(first), 400, 'OTP_INVALID');
-    expect((await login(second)).user.phone).toBe('9000000011');
+  it('asking again replaces the code: still one sign-in, not two', async () => {
+    await codeFor();
+    const code = await codeFor();
+    expect((await login(code)).user.phone).toBe('9000000011');
+    await expectFailure(login(code), 400, 'OTP_EXPIRED');
   });
 
   it('fails closed when Redis is down', async () => {
@@ -194,65 +188,28 @@ describe('the code itself', () => {
   });
 });
 
-describe('where the code goes', () => {
-  it('without a provider, to the email the account was registered with', async () => {
-    vi.stubEnv('OTP_PROVIDER', '');
-    addUser({ roles: ['patient'], phone: PHONE, email: 'asha.rao@example.com' });
-    const res = await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
-    expect(res).toMatchObject({ channel: 'email', sentTo: 'a*******@example.com' });
-    const mail = vi.mocked(sendEmail).mock.calls[0][0];
-    expect(mail.to).toBe('asha.rao@example.com');
-    const code = mail.text!.match(/\b\d{6}\b/)![0];
-    expect(mail.subject).not.toContain(code); // the subject is logged
-    expect(JSON.stringify(res)).not.toContain(code);
-    expect((await login(code)).user.email).toBe('asha.rao@example.com');
-  });
-
+describe('nothing is sent for a patient code', () => {
   it.each([
+    ['a patient with an email', () => addUser({ roles: ['patient'], phone: PHONE, email: 'asha.rao@example.com' })],
     ['a placeholder email', () => addUser({ roles: ['patient'], phone: PHONE, email: 'phone-919000000011@auto.hospital.local' })],
     ['nobody', () => undefined],
     ['a staff member', () => addUser({ roles: ['doctor'], phone: PHONE, email: 'doc@example.com' })],
     ['a patient record with no account', () => addPatient({ phone: PHONE })],
-  ])('without a provider, a number of %s gets 503 and no usable code', async (_who, seed) => {
-    vi.stubEnv('OTP_PROVIDER', 'none');
-    vi.spyOn(crypto, 'randomInt').mockImplementation((() => 424242) as never);
+  ])('with or without a provider, a number of %s gets the same answer and no message', async (_who, seed) => {
     seed();
-    await expectFailure(authService.requestPhoneOtp({ phone: PHONE, intent: 'login' }), 503, 'OTP_NOT_CONFIGURED');
+    for (const provider of ['', 'none', 'sandbox']) {
+      vi.stubEnv('OTP_PROVIDER', provider);
+      const res = await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
+      expect(res).toEqual({ channel: 'fixed', sentTo: '+91 ******0011', expiresInSeconds: OTP_TTL_SECONDS, resendInSeconds: 0 });
+    }
     expect(sendEmail).not.toHaveBeenCalled();
-    await expectFailure(login('424242'), 400, 'OTP_EXPIRED');
-  });
-
-  it('discards the code when the email cannot be sent', async () => {
-    vi.stubEnv('OTP_PROVIDER', '');
-    vi.spyOn(crypto, 'randomInt').mockImplementation((() => 424242) as never);
-    vi.mocked(sendEmail).mockResolvedValue(false);
-    addUser({ roles: ['patient'], phone: PHONE });
-    await expectFailure(authService.requestPhoneOtp({ phone: PHONE, intent: 'login' }), 503, 'OTP_DELIVERY_FAILED');
-    await expectFailure(login('424242'), 400, 'OTP_EXPIRED');
-  });
-
-  it('a code read in an inbox opens only the account whose inbox it is', async () => {
-    vi.stubEnv('OTP_PROVIDER', '');
-    const mine = addUser({ roles: ['patient'], phone: PHONE });
-    await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' });
-    const code = vi.mocked(sendEmail).mock.calls[0][0].text!.match(/\b\d{6}\b/)![0];
-    // Meanwhile the number comes to mean somebody else.
-    mine.isActive = false;
-    addUser({ roles: ['patient'], phone: PHONE });
-    await expectFailure(login(code), 400, 'OTP_EXPIRED');
-  });
-
-  it('refuses the sandbox in production and falls back to email', async () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    addUser({ roles: ['patient'], phone: PHONE });
-    expect((await authService.requestPhoneOtp({ phone: PHONE, intent: 'login' })).channel).toBe('email');
     expect(loggedText()).not.toContain('SANDBOX');
   });
 
-  it('does not message foreign numbers unless allowed', async () => {
-    await expectFailure(authService.requestPhoneOtp({ phone: '+16502530000' }), 503, 'OTP_NOT_CONFIGURED');
-    vi.stubEnv('OTP_ALLOWED_COUNTRY_CODES', '91,1');
-    expect((await authService.requestPhoneOtp({ phone: '+16502530000', intent: 'login' })).channel).toBe('sms');
+  it('signs in a patient whose only email is a placeholder, with no provider set up', async () => {
+    vi.stubEnv('OTP_PROVIDER', 'none');
+    addUser({ roles: ['patient'], phone: PHONE, email: 'phone-919000000011@auto.hospital.local' });
+    expect((await login(await codeFor())).accessToken).toBeTruthy();
   });
 
   it('answers a patient, a staff and an unknown number identically', async () => {
@@ -269,12 +226,21 @@ describe('where the code goes', () => {
   });
 });
 
+describe('a phone-change code is still random and delivered', () => {
+  it('refuses the sandbox in production and falls back to email', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const me = addUser({ roles: ['patient'], phone: PHONE });
+    expect((await authService.requestPhoneChange(me.id, { phone: '9000000044' })).channel).toBe('email');
+    expect(loggedText()).not.toContain('SANDBOX');
+  });
+});
+
 describe('only patient accounts', () => {
   async function refusedLikeUnknown() {
     const before = JSON.stringify([db.users, db.patients]);
     const unknown = await (async () => {
       await authService.requestPhoneOtp({ phone: '+919000000099', intent: 'login' });
-      return failure(login(sandboxCode(), { phone: '+919000000099' }));
+      return failure(login(FIXED_OTP_CODE, { phone: '+919000000099' }));
     })();
     const err = await failure(login(await codeFor()));
     expect([err.statusCode, err.code, err.message]).toEqual([unknown.statusCode, unknown.code, unknown.message]);
@@ -372,7 +338,7 @@ describe('only patient accounts', () => {
     addUser({ roles: ['patient'], phone: '6502530000' });
     addPatient({ phone: '+916502530000' });
     await authService.requestPhoneOtp({ phone: '+16502530000', intent: 'login' });
-    await expectFailure(login(sandboxCode(), { phone: '+16502530000' }), 404, 'NO_ACCOUNT');
+    await expectFailure(login(FIXED_OTP_CODE, { phone: '+16502530000' }), 404, 'NO_ACCOUNT');
   });
 
   it('signs nobody in if the account gains a staff role while the code is in flight', async () => {
@@ -481,15 +447,11 @@ describe('two-factor and sessions', () => {
 });
 
 describe('nothing sensitive leaks', () => {
-  it('no code or number in responses, audit rows, or any log above the sandbox line', async () => {
+  it('no code or number in responses, audit rows or logs', async () => {
     addUser({ roles: ['patient'], phone: PHONE });
     const code = await codeFor();
-    const sent = loggedText();
-    const sandboxLine = JSON.stringify((await import('../../../../src/config/logger')).logger.debug.mock.calls);
-    expect(sandboxLine).toContain(code);
-    expect(sandboxLine).not.toContain('9000000011');
-    vi.mocked((await import('../../../../src/config/logger')).logger.debug).mockClear();
-    expect(sent).not.toContain('9000000011');
+    expect(loggedText()).not.toContain(code);
+    expect(loggedText()).not.toContain('9000000011');
     const res = await login(code);
     for (const text of [loggedText(), JSON.stringify(res), JSON.stringify(db.audits), JSON.stringify(db.loginAudits)]) {
       expect(text).not.toContain(code);

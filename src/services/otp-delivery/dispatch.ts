@@ -1,6 +1,13 @@
 import { AppError } from '../../shared/appError';
 import { isPlaceholderAccountEmail } from '../../shared/account-holder';
-import { discardOtp, issueOtp, OTP_RESEND_SECONDS, OTP_TTL_SECONDS, type OtpPurpose } from '../../shared/one-time-code';
+import {
+  discardOtp,
+  issueOtp,
+  OTP_RESEND_SECONDS,
+  OTP_TTL_SECONDS,
+  usesFixedCode,
+  type OtpPurpose,
+} from '../../shared/one-time-code';
 import { maskPhone } from '../../shared/phone-identity';
 import { sendEmail } from '../email.service';
 import { canSendOtpToPhone, sendOtpToPhone } from './index';
@@ -9,7 +16,7 @@ import { canSendOtpToPhone, sendOtpToPhone } from './index';
 // Issue a one-time code and get it to the person: by SMS / WhatsApp when a
 // provider is configured, else to the email address the account was registered
 // with, else not at all. Whatever happens, a code that was not delivered is
-// discarded.
+// discarded. A patient code is the fixed code and is not sent at all.
 // ---------------------------------------------------------------------------
 
 /** `jane.doe@x.com` -> `j*******@x.com` - enough to recognise, not to harvest. */
@@ -24,7 +31,8 @@ export const escapeHtml = (s: string) =>
 
 /** All the caller, and so the browser, is told: how it went and roughly where. */
 export interface OtpDeliveryReceipt {
-  channel: 'sms' | 'whatsapp' | 'email';
+  /** 'fixed': a patient code, always FIXED_OTP_CODE, and nothing was sent. */
+  channel: 'sms' | 'whatsapp' | 'email' | 'fixed';
   sentTo: string;
   expiresInSeconds: number;
   resendInSeconds: number;
@@ -52,6 +60,21 @@ export async function issueAndDeliverOtp(p: {
   data?: (viaEmail: boolean) => Record<string, unknown>;
 }): Promise<OtpDeliveryReceipt> {
   const ttl = p.ttlSeconds ?? OTP_TTL_SECONDS;
+
+  if (usesFixedCode(p.purpose)) {
+    // Stored like any code, so it still expires, works once and burns after
+    // too many wrong tries. Nothing went to an inbox.
+    await issueOtp({
+      purpose: p.purpose,
+      subject: p.subject,
+      binding: p.binding,
+      limitSubject: p.limitSubject,
+      ttlSeconds: ttl,
+      data: p.data?.(false),
+    });
+    return { channel: 'fixed', sentTo: p.phone ? maskPhone(p.phone) : '', expiresInSeconds: ttl, resendInSeconds: 0 };
+  }
+
   const minutes = Math.round(ttl / 60);
   const byPhone = !!p.phone && canSendOtpToPhone(p.phone);
   const email = !byPhone && p.email && !isPlaceholderAccountEmail(p.email.to) ? p.email : null;
