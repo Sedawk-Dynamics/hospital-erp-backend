@@ -61,6 +61,7 @@ export async function selectedSnomed(
     return { snomedCode, status: 'unmapped', icdCodes: [] };
   }
 
+  // Bucket rows by mapGroup — each group yields one ICD code (dual coding).
   const groups = new Map<number, typeof rows>();
   for (const row of rows) {
     const group = groups.get(row.mapGroup) ?? [];
@@ -73,24 +74,33 @@ export async function selectedSnomed(
   let needsDetail = false;
 
   for (const group of groups.values()) {
-    const specRows = group.filter((row) => (row.mapAdvice ?? '').toUpperCase().includes(NEEDS_SPEC));
+    const sortedRows = [...group].sort((a, b) => a.mapPriority - b.mapPriority);
+
+    // Group needs the doctor to specify (e.g. laterality) → collect choices + fallback.
+    const specRows = sortedRows.filter((row) =>
+      (row.mapAdvice ?? '').toUpperCase().includes('REQUIRES SPECIFICATION'),
+    );
     if (specRows.length) {
       needsDetail = true;
-      candidates.push(...specRows
-        .filter((row) => row.mapTarget)
-        .map((row) => ({
-          icdCode: row.mapTarget as string,
+      for (const row of specRows) {
+        if (!row.mapTarget) continue;
+        candidates.push({
+          icdCode: row.mapTarget,
           label: labelFromAdvice(row.mapAdvice),
           advice: row.mapAdvice ?? '',
-        })));
-      const fallback = group.find((row) => (row.mapRule ?? '').toUpperCase().includes('OTHERWISE TRUE'));
+        });
+      }
+      const fallback = sortedRows.find((row) =>
+        (row.mapRule ?? '').toUpperCase().includes('OTHERWISE TRUE'),
+      );
       if (fallback?.mapTarget) icdCodes.push(fallback.mapTarget);
       continue;
     }
 
-    for (const row of group) {
+    // Normal group → first row whose rule passes wins.
+    for (const row of sortedRows) {
       const advice = (row.mapAdvice ?? '').toUpperCase();
-      if (advice.includes(NOT_POSSIBLE) || !row.mapTarget) break;
+      if (advice.includes('MAPPING NOT POSSIBLE') || !row.mapTarget) break;
       if (ruleSatisfied(row.mapRule, ctx)) {
         icdCodes.push(row.mapTarget);
         break;
@@ -98,13 +108,12 @@ export async function selectedSnomed(
     }
   }
 
-  const status: SnomedMapResult['status'] =
-    needsDetail ? 'needs_detail' : icdCodes.length ? 'resolved' : 'unmapped';
+  const status = needsDetail ? 'needs_detail' : icdCodes.length ? 'resolved' : 'unmapped';
 
   return {
     snomedCode,
     status,
     icdCodes: [...new Set(icdCodes)],
-    ...(candidates.length > 0 ? { candidates } : {}),
+    ...(candidates.length ? { candidates } : {}),
   };
 }
