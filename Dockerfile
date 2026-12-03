@@ -32,6 +32,8 @@ COPY package.json ./
 COPY tsconfig.json ./
 COPY scripts ./scripts
 COPY src ./src
+# LOINC master CSV — read by the loinc-master seed (LOINC_CSV_PATH).
+COPY data ./data
 RUN mkdir -p /app/uploads
 VOLUME ["/app/uploads"]
 EXPOSE 4000
