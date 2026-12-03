@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { fetchLabTest as fetchLabTestFromMaster } from './loinc.service';
 import * as loincService from './loinc.service';
-import { sendResponse } from '@/shared/apiResponse';
+import { sendResponse } from '../../shared/apiResponse';
 import { reportsQuerySchema } from '../insurance/insurance.validation';
 
 // GET /loinc — paginated lab tests from the LOINC master table (optional ?q= search)

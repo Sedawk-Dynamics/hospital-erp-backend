@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import * as loincController from './loinc.controller';
-import { authenticate } from '@/middleware/authenticate';
+import { authenticate } from '../../middleware/authenticate';
 
 export const loincRoutes = Router();
 
