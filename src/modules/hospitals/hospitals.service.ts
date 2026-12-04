@@ -258,6 +258,7 @@ export const hospitalsService = {
     return hospitals;
   },
 
+  
   async getMyHospital(userId: string, tenantId: string) {
     // Resolve all user IDs sharing the same email (handles hospital-scoped JWT)
     const callerUser = await prisma.user.findUnique({

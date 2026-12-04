@@ -22,14 +22,17 @@ export const demoRequestsService = {
    * Public: submit a "Book a Free Demo" request.
    */
   async submit(data: SubmitDemoRequestInput) {
-    // Check for duplicate pending request from same email
     const existing = await prisma.demoRequest.findFirst({
-      where: { email: data.email, status: { in: ['pending', 'approved', 'trial_active'] } },
+      where: {
+        email: data.email,
+        hospitalName: data.hospitalName,
+        status: { in: ['pending', 'approved', 'trial_active'] },
+      },
     });
 
     if (existing) {
       throw AppError.conflict(
-        'A demo request with this email is already being processed. Please wait for our team to contact you.',
+        'A demo request for this hospital with this email is already being processed. Please wait for our team to contact you.',
       );
     }
 
