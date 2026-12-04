@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+/** Periods the combined-KPI view offers (gap #002). */
+export const KPI_PERIODS = ['today', 'week', 'month'] as const;
+export type KpiPeriod = (typeof KPI_PERIODS)[number];
+
 export const createHospitalSchema = z.object({
   body: z.object({
     name: z
@@ -48,5 +52,11 @@ export const hospitalIdParamSchema = z.object({
   }),
 });
 
-export type CreateHospitalInput = z.infer<typeof createHospitalSchema>['body'];
+export const groupKpisSchema = z.object({
+  query: z.object({
+    period: z.enum(KPI_PERIODS).optional(),
+  }),
+});
+
+export type CreateHospitalInput =z.infer<typeof createHospitalSchema>['body'];
 export type UpdateHospitalInput = z.infer<typeof updateHospitalSchema>['body'];

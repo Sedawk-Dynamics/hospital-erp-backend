@@ -2,8 +2,20 @@ import { Response, NextFunction } from 'express';
 import { hospitalsService } from './hospitals.service';
 import { sendResponse } from '../../shared/apiResponse';
 import { AuthenticatedRequest } from '../../shared/types';
+import { getGroupKpis, type KpiPeriod } from './group-kpis.service';
 
 export const hospitalsController = {
+  /** GET /hospitals/my/kpis?period=today|week|month — combined KPIs of every hospital I own. */
+  getGroupKpis: async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const period = (req.query.period as KpiPeriod | undefined) ?? 'today';
+      const data = await getGroupKpis(req.user!.userId, period);
+      sendResponse({ res, message: 'Combined KPIs retrieved successfully', data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   createHospital: async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const hospital = await hospitalsService.createHospital(req.user!.userId, req.body);

@@ -7,6 +7,7 @@ import {
   createHospitalSchema,
   updateHospitalSchema,
   hospitalIdParamSchema,
+  groupKpisSchema,
 } from './hospitals.validation';
 
 const router = Router();
@@ -41,6 +42,16 @@ router.get(
   '/my/limit',
   authenticate,
   hospitalsController.getHospitalLimit,
+);
+
+// Combined KPIs across every hospital I own (gap #002). Only my own hospitals
+// are read, so no role gate beyond login. Must stay above /my/:id, whose UUID
+// check would otherwise reject "kpis".
+router.get(
+  '/my/kpis',
+  authenticate,
+  validate(groupKpisSchema),
+  hospitalsController.getGroupKpis,
 );
 
 // Get a specific hospital I own
