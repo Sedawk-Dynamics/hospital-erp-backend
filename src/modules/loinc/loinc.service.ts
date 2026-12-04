@@ -16,6 +16,8 @@ export const fetchLabTest = async (page = 1, limit = 50, q = '') => {
         { system: { contains: search, mode: 'insensitive' } },
         { displayName: { contains: search, mode: 'insensitive' } },
         { loincNum: { contains: search, mode: 'insensitive' } },
+        {consumerName:{contains:search,mode:'insensitive'}},
+        {relatedNames2:{contains:search,mode:'insensitive'}},
       ],
     }),
   };
@@ -25,6 +27,9 @@ export const fetchLabTest = async (page = 1, limit = 50, q = '') => {
       where,
       skip: (page - 1) * limit,
       take: limit,
+      // Common/orderable tests first. NOTE: these columns are strings, so this
+      // is a lexicographic sort (not true numeric rank) — see service comment.
+      orderBy: [{ commonOrderRank: 'asc' }, { commonTestRank: 'asc' }],
     }),
     prisma.loincMaster.count({ where }),
   ]);

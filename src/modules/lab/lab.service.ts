@@ -54,9 +54,9 @@ import type {
 } from './lab.validation';
 
 // Catalog edit role guard. Full schema edits (parameters, normal range, unit,
-// name, etc.) are an admin/super_admin power; lab_supervisor + lab_technician
-// can only touch price + TAT via the dedicated /price endpoint.
-const FULL_CATALOG_EDITORS = new Set(['admin', 'super_admin']);
+// name, etc.). Lab roles (supervisor + technician) are now allowed to edit
+// parameters alongside admin/super_admin.
+const FULL_CATALOG_EDITORS = new Set(['admin', 'super_admin', 'lab_supervisor', 'lab_technician']);
 
 function canEditFullCatalog(roles: string[]): boolean {
   return roles.some((r) => FULL_CATALOG_EDITORS.has(r));
@@ -485,15 +485,14 @@ export async function getTests(tenantId: string, query: GetTestsQuery) {
     where.id = { in: only.reduce((a, b) => a.filter((id) => b.includes(id))) };
   }
 
+  // Only rows cloned from the LOINC master (loincMasterId set).
+  where.loincMasterId = { not: null };
+
   const [tests, total] = await Promise.all([
     prisma.labTestCatalog.findMany({
       where,
       skip,
       take,
-      // Alphabetical, not newest-first. This is a catalog a doctor SCANS —
-      // "which of these is the one I want" — and the order a test happened to
-      // be cloned in carries no meaning to them. It also makes a truncated
-      // page predictable instead of arbitrary.
       orderBy: { testName: 'asc' },
     }),
     prisma.labTestCatalog.count({ where }),

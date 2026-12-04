@@ -4265,13 +4265,19 @@ model LabTestCatalog {
   retiredAt           DateTime? @map("retired_at")
   retireReason        String?   @map("retire_reason")
 
+  // FK to the platform LOINC master (by its primary key). Null for
+  // custom/local rows that were not cloned from LOINC.
+  loincMasterId  String?            @map("loinc_master_id")
+
   tenant         Tenant             @relation(fields: [tenantId], references: [id])
   template       LabTestTemplate?   @relation(fields: [templateId], references: [id])
+  loincRef       LoincMaster?       @relation(fields: [loincMasterId], references: [id])
   labOrderItems  LabOrderItem[]
   rangeProposals LabRangeProposal[]
 
   @@index([tenantId, templateId])
   @@index([tenantId, isActive])
+  @@index([loincMasterId])
   @@map("lab_test_catalog")
 }
 
@@ -9743,6 +9749,9 @@ model LoincMaster {
   displayName               String?  @map("DisplayName")
   createdAt                 DateTime @default(now()) @map("created_at")
   updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at")
+
+  // Tenant catalog rows cloned from this LOINC entry (via loincCode → loincNum).
+  catalogRows               LabTestCatalog[]
 
   @@index([longCommonName])
   @@index([component])

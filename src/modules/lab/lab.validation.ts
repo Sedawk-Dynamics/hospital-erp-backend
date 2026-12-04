@@ -95,6 +95,20 @@ export const cloneOneLabTemplateSchema = z.object({
     .default({}),
 });
 
+// Clone one LOINC master entry into the calling tenant's catalog.
+export const cloneLoincMasterSchema = z.object({
+  params: z.object({ loincMasterId: z.string().uuid('Invalid LOINC master ID') }),
+  body: z
+    .object({
+      overridePrice: z.number().nonnegative().optional(),
+      overrideTurnaroundHours: z.number().int().positive().optional(),
+      priceConfirmation: z
+        .object({ confirmed: z.literal(true), reason: z.string().trim().min(5).max(500) })
+        .optional(),
+    })
+    .default({}),
+});
+
 export const cloneAllLabTemplatesSchema = z.object({
   body: z
     .object({
@@ -574,6 +588,7 @@ export type CreateLabTemplateInput = z.infer<typeof createLabTemplateSchema>['bo
 export type UpdateLabTemplateInput = z.infer<typeof updateLabTemplateSchema>['body'];
 export type ListLabTemplatesQuery = z.infer<typeof listLabTemplatesSchema>['query'];
 export type CloneOneLabTemplateInput = z.infer<typeof cloneOneLabTemplateSchema>['body'];
+export type CloneLoincMasterInput = z.infer<typeof cloneLoincMasterSchema>['body'];
 export type CloneAllLabTemplatesInput = z.infer<typeof cloneAllLabTemplatesSchema>['body'];
 export type UpdateTestPriceInput = z.infer<typeof updateTestPriceSchema>['body'];
 

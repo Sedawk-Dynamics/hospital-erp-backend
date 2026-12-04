@@ -42,6 +42,7 @@ import {
   createUnitSchema,
   updateUnitSchema,
   unitIdParamSchema,
+  cloneLoincMasterSchema,
 } from './lab.validation';
 import * as controller from './lab.controller';
 import * as attachmentService from './lab-attachments.service';
@@ -263,3 +264,6 @@ labRoutes.delete(
     } catch (err) { next(err); }
   },
 );
+
+
+labRoutes.post('/loinc/:loincMasterId/clone', authenticate, validate(cloneLoincMasterSchema), controller.cloneLoincMasterOne);

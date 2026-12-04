@@ -14,6 +14,7 @@ import type {
   CloneOneLabTemplateInput,
   CloneAllLabTemplatesInput,
   ParameterSpec,
+  CloneLoincMasterInput,
 } from './lab.validation';
 
 // ─────────────────────────────────────────────────────────────
@@ -576,4 +577,100 @@ export async function cloneTemplatesIntoTenant(
     });
   }
   return { created, updated, skipped, total: templates.length };
+}
+
+export const cloneLoincMasterOne=async(
+  tenantId: string,
+  roles: string[],
+  loincMasterId: string,
+  body: CloneLoincMasterInput,
+  userId?: string,
+)=>{
+  assertCanCloneTemplates(roles);
+
+  const template = await prisma.loincMaster.findUnique({ where: { id: loincMasterId } });
+  if (!template) throw AppError.notFound('Lab test template not found');
+
+  const existing = await prisma.labTestCatalog.findFirst({
+    where: { tenantId, loincMasterId: template.id },
+  });
+  if (existing) return { catalog: existing, status: 'already_cloned' as const };
+
+  const data = buildCatalogDataFromLoinc(
+    tenantId,
+    template,
+    body.overridePrice,
+  );
+  const guard = await assertPriceConfirmed({
+    tenantId,
+    userId,
+    before: null,
+    after: {
+      id: '',
+      testName: template.displayName ?? template.consumerName ?? template.longCommonName ?? template.shortName ?? '' ,
+      price: data.price,
+      isActive: true,
+    },
+    confirmation: body.priceConfirmation,
+  });
+
+
+  const catalog = await prisma.labTestCatalog.create({ data: { ...data, ...guard.columns } });
+
+  logger.info({ tenantId, loincMasterId, catalogId: catalog.id }, 'Lab test cloned from LOINC (single)');
+  await writeAudit({
+    tenantId,
+    userId,
+    action: 'create',
+    entityType: 'lab_test_catalog',
+    entityId: catalog.id,
+    description: `Lab test added from LOINC master: ${data.testName}`,
+    reason: guard.reason ?? undefined,
+  });
+  logger.info({ tenantId, loincMasterId, catalogId: catalog.id }, 'Lab template cloned (single)');
+  await writeAudit({
+    tenantId,
+    userId,
+    action: 'create',
+    entityType: 'lab_test_catalog',
+    entityId: catalog.id,
+    description: `Lab test added from platform template: ${template.displayName}`,
+    reason: guard.reason ?? undefined,
+  });
+  return { catalog, status: 'create' as const };
+}
+
+
+export const buildCatalogDataFromLoinc=(
+  tenantId: string,
+  loinc: NonNullable<Awaited<ReturnType<typeof prisma.loincMaster.findUnique>>>,
+  overridePrice?: number,
+): Prisma.LabTestCatalogUncheckedCreateInput => {
+  const testName =
+    loinc.displayName ?? loinc.longCommonName ?? loinc.consumerName ?? loinc.loincNum;
+  return {
+    tenantId,
+    templateId: null,              // not a template clone
+    loincMasterId: loinc.id,       // ← the new FK
+    testName,
+    testCode: null,                // hospital sets its own later
+    loincCode: loinc.loincNum,
+    loincDisplayName: loinc.displayName ?? loinc.longCommonName ?? null,
+    description: null,
+    normalRange: null,
+    unit: loinc.exampleUnits ?? loinc.exampleUcumUnits ?? null,
+    price: overridePrice ?? null,
+    sampleType: loinc.system ?? null,
+    specimen: null,
+    instructions: null,
+    parameters: [],                // admin fills later
+    interpretation: null,
+    searchTokens: buildSearchTokens({
+      name: testName,
+      code: loinc.loincNum,
+      sampleType: loinc.system ?? undefined,
+    }),
+    isCustom: false,
+    isActive: true,
+  };
 }

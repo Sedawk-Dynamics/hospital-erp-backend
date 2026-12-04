@@ -943,3 +943,19 @@ export async function deleteLabUnit(
     next(err);
   }
 }
+
+
+export const cloneLoincMasterOne=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+  try {
+    const out = await labTemplates.cloneLoincMasterOne(
+      req.user!.tenantId,
+      req.user!.roles ?? [],
+      req.params.loincMasterId as string,
+      req.body,
+      req.user!.userId,
+    );
+    sendResponse({ res, statusCode: 201, message: 'Template cloned', data: out });
+  } catch (error) {
+    next(error)
+  }
+}
