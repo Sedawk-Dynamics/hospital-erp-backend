@@ -9749,6 +9749,8 @@ model LoincMaster {
   displayName               String?  @map("DisplayName")
   createdAt                 DateTime @default(now()) @map("created_at")
   updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at")
+  searchVector              Unsupported("tsvector")? @map("search_vector")
+
 
   // Tenant catalog rows cloned from this LOINC entry (via loincCode → loincNum).
   catalogRows               LabTestCatalog[]
