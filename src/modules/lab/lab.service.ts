@@ -456,18 +456,38 @@ export async function getTests(tenantId: string, query: GetTestsQuery) {
   }
 
   if (query.search) {
-    const q = query.search;
-    // Dynamic search: match the canonical test name/code AND the
-    // denormalised searchTokens column (aliases / tags / parameter names).
-    // Hospitals using "FBC" or "Hemogram" for what we call "Complete Blood
-    // Count (CBC)" hit the right row.
-    where.OR = [
-      { testName: { contains: q, mode: 'insensitive' } },
-      { testCode: { contains: q, mode: 'insensitive' } },
-      { searchTokens: { contains: q.toLowerCase() } },
-      { aliases: { has: q } },
-      { tags: { has: q.toLowerCase() } },
-    ];
+    // Dynamic search: split the query into words so order and extra generic
+    // words don't matter ("liver function test" matches a row stored as
+    // "Hepatic function panel"). Filler words LOINC/catalog never use are
+    // dropped. Each remaining word must match somewhere (name/code/tokens/
+    // tags) — precise, and fine because the catalog is small per tenant.
+    const FILLER = new Set([
+      'test',
+      'tests',
+      'profile',
+      'report',
+      'routine',
+      'panel',
+      'study',
+      'investigation',
+    ]);
+    const terms = query.search
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+      .filter((t) => !FILLER.has(t));
+
+    if (terms.length > 0) {
+      where.AND = terms.map((term) => ({
+        OR: [
+          { testName: { contains: term, mode: 'insensitive' } },
+          { testCode: { contains: term, mode: 'insensitive' } },
+          { searchTokens: { contains: term } },
+          { tags: { has: term } },
+        ],
+      }));
+    }
   }
 
   // Gap 369 catalogue filters. Both are worked out from the whole active
