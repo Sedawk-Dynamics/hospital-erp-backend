@@ -12,9 +12,9 @@ import {
 
 const router = Router();
 
-// Create a hospital (super_admin or admin)
-// After switchHospital the JWT role includes 'admin', so we allow it here.
-// The service layer handles ownership + subscription limit checks.
+// Create a hospital (super_admin or admin). An owner adds hospitals on their
+// own, with no approval, up to their plan's limit (gap #002); the service
+// checks they already own one, that the plan is active, and the limit.
 router.post(
   '/',
   authenticate,
