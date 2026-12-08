@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import { AuthenticatedRequest } from '../../shared/types';
 import { sendResponse, sendPaginatedResponse } from '../../shared/apiResponse';
 import * as appointmentsService from './appointments.service';
+import { otherHospitalTimings } from './schedule-clash';
 import type { BookingChargePreviewQuery } from './appointments.validation';
 
 // --- Doctor Profiles ---
@@ -212,6 +213,20 @@ export async function cancelDoctorLeave(
 }
 
 // ── Schedule Overrides ─────────────────────────────────────
+
+/** The same doctor's weekly timings in their other hospitals (gap #002). */
+export async function getOtherHospitalTimings(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const data = await otherHospitalTimings(req.user!.tenantId, req.params.id as string);
+    sendResponse({ res, message: 'Other hospital timings retrieved', data });
+  } catch (err) {
+    next(err);
+  }
+}
 
 export async function listScheduleOverrides(
   req: AuthenticatedRequest,
