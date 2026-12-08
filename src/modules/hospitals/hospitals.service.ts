@@ -15,6 +15,7 @@ import {
   type CallerAllowance,
 } from './hospital-allowance';
 import { writeNotificationOnce } from '../communication/notification-writer';
+import { linkedStaffAccounts, ownerAccountIds } from '../../shared/linked-accounts';
 
 interface TokenPayload {
   userId: string;
@@ -255,27 +256,18 @@ export const hospitalsService = {
   },
 
   async listMyHospitals(userId: string) {
-    // The caller may be logged in as a hospital-scoped user (after switchHospital).
-    // TenantOwner links the *platform* user to hospitals they own.
-    // Look up all user records sharing the same email to find ownership records.
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    if (!callerUser) return [];
-
-    const allUserIds = await prisma.user.findMany({
-      where: { email: callerUser.email },
-      select: { id: true },
-    });
+    // An owner's hospitals come from TenantOwner, claimed only by the owner's
+    // own platform account: an account in some hospital that merely shares the
+    // owner's email is not the owner (any hospital can create one).
+    const ownerIds = await ownerAccountIds(userId);
+    if (ownerIds.length === 0) return this.listLinkedHospitals(userId);
 
     // Find the owner's subscription (user-owned, shared across all hospitals)
     const { getEffectiveSubscription } = await import('../../shared/subscription-utils');
     const ownerSub = await getEffectiveSubscription(userId);
 
     const ownerships = await prisma.tenantOwner.findMany({
-      where: { userId: { in: allUserIds.map((u) => u.id) } },
+      where: { userId: { in: ownerIds } },
       include: {
         tenant: {
           include: {
@@ -305,25 +297,31 @@ export const hospitalsService = {
     return hospitals;
   },
 
+  /**
+   * Staff: the hospitals where this person has a linked account (gap #002):
+   * the same email and the same password, so one sign-in opens them all. Each
+   * card opens that hospital's own account; nothing else is listed.
+   */
+  async listLinkedHospitals(userId: string) {
+    const accounts = await linkedStaffAccounts(userId);
+    const seen = new Set<string>();
+    return accounts
+      .filter((a) => (seen.has(a.tenant.id) ? false : (seen.add(a.tenant.id), true)))
+      .map((a) => ({
+        ...a.tenant,
+        _count: undefined,
+        userSubscription: null,
+        role: a.userRoles[0]?.role.name ?? null,
+      }));
+  },
+
   
   async getMyHospital(userId: string, tenantId: string) {
-    // Resolve all user IDs sharing the same email (handles hospital-scoped JWT)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    const allUserIds = callerUser
-      ? (await prisma.user.findMany({
-          where: { email: callerUser.email },
-          select: { id: true },
-        })).map((u) => u.id)
-      : [userId];
-
-    // Verify ownership via any of the user's identities
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Only the owner's own platform account may claim the hospital.
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
       throw AppError.forbidden('You do not own this hospital');
@@ -362,20 +360,16 @@ export const hospitalsService = {
       throw AppError.notFound('User not found');
     }
 
-    // Find all user IDs with the same email to check ownership across identities
-    const allUserIds = (
-      await prisma.user.findMany({
-        where: { email: callerUser.email },
-        select: { id: true },
-      })
-    ).map((u) => u.id);
-
-    // Verify the caller owns this hospital via TenantOwner
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Verify the caller owns this hospital via TenantOwner, through their own
+    // platform account only (never another account that shares the email).
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
+      // Staff: open their own linked account in that hospital, if they have one.
+      if (ownerIds.length === 0) return this.switchLinkedAccount(userId, tenantId);
       throw AppError.forbidden('You do not own this hospital');
     }
 
@@ -483,24 +477,52 @@ export const hospitalsService = {
     };
   },
 
+  /**
+   * Staff: open this person's own linked account in another hospital (gap
+   * #002). The new session is that account, with its role there and that
+   * hospital only; nothing from the hospital they leave comes along.
+   */
+  async switchLinkedAccount(userId: string, tenantId: string) {
+    const accounts = await linkedStaffAccounts(userId);
+    const target = accounts.find((a) => a.tenantId === tenantId);
+    if (!target) {
+      throw new AppError('You do not have access to this hospital.', 403, 'NO_HOSPITAL_ACCESS');
+    }
+    // A second factor belongs to one account, so it is asked for at sign-in.
+    if (target.is2faEnabled && target.id !== userId) {
+      throw new AppError(
+        'This hospital account uses two-step sign-in. Sign out, then sign in again with its code.',
+        403,
+        'TWO_FACTOR_SIGN_IN',
+      );
+    }
+
+    const { authService } = await import('../auth/auth.service');
+    const result = await authService.buildAuthResult(target);
+    logger.info({ fromUserId: userId, toUserId: target.id, tenantId }, 'Staff switched to their account in another hospital');
+
+    const t = target.tenant;
+    return {
+      ...result,
+      user: { ...result.user, tenant: { ...result.user.tenant, isActive: t.isActive, createdAt: t.createdAt, updatedAt: t.updatedAt } },
+      tenant: {
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        hospitalCode: t.hospitalCode,
+        isActive: t.isActive,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      },
+    };
+  },
+
   async updateMyHospital(userId: string, tenantId: string, data: UpdateHospitalInput) {
-    // Resolve all user IDs sharing the same email (handles hospital-scoped JWT)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    const allUserIds = callerUser
-      ? (await prisma.user.findMany({
-          where: { email: callerUser.email },
-          select: { id: true },
-        })).map((u) => u.id)
-      : [userId];
-
-    // Verify ownership via any of the user's identities
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Only the owner's own platform account may claim the hospital.
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
       throw AppError.forbidden('You do not own this hospital');

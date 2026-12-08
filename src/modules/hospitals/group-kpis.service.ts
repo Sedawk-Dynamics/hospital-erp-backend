@@ -1,4 +1,5 @@
 import { prisma } from '../../config/database';
+import { ownerAccountIds } from '../../shared/linked-accounts';
 import { ACTIVE_ADMISSION_STATUS } from '../../shared/admission-status';
 import { istDateStr, istDayRange } from '../../shared/date.utils';
 import { ADVANCES_RECEIVED_WHERE, RECOGNISED_REVENUE_WHERE } from '../dashboard/dashboard.service';
@@ -82,12 +83,10 @@ function beds(total: number, occupied: number): BedFigures {
  * switching, so every user record with the caller's email counts.
  */
 export async function ownedHospitals(userId: string) {
-  const caller = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  if (!caller) return [];
-
-  const userIds = (
-    await prisma.user.findMany({ where: { email: caller.email }, select: { id: true } })
-  ).map((u) => u.id);
+  // Only the owner's own platform account claims hospitals: an account in some
+  // hospital that merely shares the owner's email is not the owner.
+  const userIds = await ownerAccountIds(userId);
+  if (userIds.length === 0) return [];
 
   const ownerships = await prisma.tenantOwner.findMany({
     where: { userId: { in: userIds }, tenant: { slug: { not: '__platform__' } } },

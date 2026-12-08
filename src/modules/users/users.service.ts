@@ -14,6 +14,7 @@ import type {
   AssignPermissionsInput,
 } from './users.validation';
 import { fullName } from '../../shared/person-name';
+import { groupAccountForEmail } from '../../shared/linked-accounts';
 
 export const usersService = {
   // ─── USER CRUD ───────────────────────────────────────────────────────
@@ -56,7 +57,19 @@ export const usersService = {
       throw AppError.badRequest('One or more role IDs are invalid for this tenant');
     }
 
-    const hashedPassword = await bcrypt.hash(data.password, env.BCRYPT_SALT_ROUNDS);
+    // Gap #002: the same person already works in another hospital of this
+    // owner. With no password given, the new account reuses theirs (the admin
+    // never sees it), so one sign-in opens both hospitals.
+    let hashedPassword: string;
+    let linkedHospitals: string[] = [];
+    if (data.password) {
+      hashedPassword = await bcrypt.hash(data.password, env.BCRYPT_SALT_ROUNDS);
+    } else {
+      const link = await groupAccountForEmail(tenantId, data.email);
+      if (!link) throw AppError.badRequest('Enter a password for this user', 'PASSWORD_REQUIRED');
+      hashedPassword = link.account.passwordHash;
+      linkedHospitals = link.hospitals;
+    }
 
     // Detect the doctor role + validate the department (required on DoctorProfile)
     // when any doctor profile detail is supplied.
@@ -133,9 +146,16 @@ export const usersService = {
       return created;
     });
 
-    logger.info({ userId: user.id, tenantId }, 'User created');
+    logger.info({ userId: user.id, tenantId, linked: linkedHospitals.length > 0 }, 'User created');
 
-    return user;
+    return { ...user, linkedHospitals };
+  },
+
+  /** Gap #002: the hospitals of this owner where this email already works, so
+   *  Add User can reuse that person's password instead of asking for one. */
+  async findLinkedAccount(tenantId: string, email: string) {
+    const link = await groupAccountForEmail(tenantId, email);
+    return { hospitals: link?.hospitals ?? [] };
   },
 
   /**

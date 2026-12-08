@@ -34,10 +34,13 @@ export const doctorProfileSchema = z.object({
 export const createUserSchema = z.object({
   body: z.object({
     email: z.string().email('Invalid email address'),
+    // Optional only when the person already works in another hospital of the
+    // same owner: the new account then reuses their password (gap #002).
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters')
-      .max(128, 'Password must not exceed 128 characters'),
+      .max(128, 'Password must not exceed 128 characters')
+      .optional(),
     firstName: z.string().min(1, 'First name is required').max(100),
     lastName: z.string().min(1, 'Last name is required').max(100),
     phone: z.string().optional(),
@@ -123,3 +126,9 @@ export type AssignRoleInput = z.infer<typeof assignRoleSchema>['body'];
 export type CreateRoleInput = z.infer<typeof createRoleSchema>['body'];
 export type UpdateRoleInput = z.infer<typeof updateRoleSchema>['body'];
 export type AssignPermissionsInput = z.infer<typeof assignPermissionsSchema>['body'];
+
+export const linkedAccountQuerySchema = z.object({
+  query: z.object({
+    email: z.string().email('Invalid email address'),
+  }),
+});

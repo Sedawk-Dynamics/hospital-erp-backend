@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/appError';
+import { ownerAccountIds } from '../../shared/linked-accounts';
 import { getEffectiveSubscription } from '../../shared/subscription-utils';
 
 // Who may add a hospital, and how many (gap #002). The platform team sets up
@@ -48,9 +49,9 @@ export async function getCallerAllowance(userId: string): Promise<CallerAllowanc
   const caller = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
   if (!caller) return null;
 
-  const userIds = (
-    await prisma.user.findMany({ where: { email: caller.email }, select: { id: true } })
-  ).map((u) => u.id);
+  // Ownership and the super admin role count only on the caller's own
+  // platform account, never on another account that shares the email.
+  const userIds = await ownerAccountIds(userId);
   const base = { email: caller.email, userIds };
 
   const superAdmin = !!(await prisma.userRole.findFirst({

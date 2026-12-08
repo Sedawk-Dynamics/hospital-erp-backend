@@ -262,6 +262,7 @@ export const authService = {
           },
         },
       },
+      orderBy: { createdAt: 'asc' },
     });
 
     if (users.length === 0) {
@@ -273,7 +274,12 @@ export const authService = {
     // Prefer the platform tenant user (the one who registered with their real password)
     // Hospital tenant copies have random password hashes and should not be used for login
     const platformUser = users.find((u) => u.tenant.slug === '__platform__');
-    const user = platformUser || users[0];
+    // Staff who work in several hospitals have an account in each, with the
+    // same email (gap #002). The password decides: sign in to an account it
+    // opens; the others it also opens get linked below, and show as cards on
+    // My Hospitals. An owner's email always signs in to the platform account.
+    const pick = !platformUser && users.length > 1 ? await this.pickStaffAccount(users, data) : null;
+    const user = platformUser || pick?.user || users[0];
 
     if (!user) {
       await recordFailedLogin(data.email);
@@ -315,6 +321,17 @@ export const authService = {
     // Credentials (and 2FA if required) all passed — reset the counter.
     await clearLoginFailures(data.email);
 
+    // The same password opened other accounts of this person: give them this
+    // account's hash so they stay linked, and the person can move between
+    // those hospitals without signing in again.
+    if (pick?.linkIds.length) {
+      await prisma.user.updateMany({
+        where: { id: { in: pick.linkIds } },
+        data: { passwordHash: user.passwordHash },
+      });
+      logger.info({ userId: user.id, linked: pick.linkIds.length }, 'Linked the hospital accounts this password opens');
+    }
+
     // Patients don't use email/password — they sign in with phone + code only.
     // Anyone who also holds a staff role is staff: phone sign-in refuses them,
     // so the password must work or they would have no way in at all.
@@ -328,6 +345,43 @@ export const authService = {
     logger.info({ userId: user.id, tenantId: user.tenantId }, 'User logged in');
 
     return this.buildAuthResult(user);
+  },
+
+  /**
+   * Gap #002: which of a person's hospital accounts this sign-in opens. Each
+   * account has its own password; only those the typed password opens count,
+   * so an account another hospital created with this email (and a password of
+   * its choosing) never opens this person's hospitals. Prefers an account
+   * whose 2FA code was given and checks out, then one without 2FA.
+   * `linkIds`: the other staff accounts the password opens, to be linked once
+   * the sign-in has fully passed.
+   */
+  async pickStaffAccount<
+    U extends {
+      id: string;
+      passwordHash: string;
+      isActive: boolean;
+      is2faEnabled: boolean;
+      twoFaSecret: string | null;
+      tenant: { isActive: boolean };
+      userRoles: Array<{ role: { name: string } }>;
+    },
+  >(users: U[], data: { password: string; twoFactorCode?: string }) {
+    const usable = users.filter((u) => u.isActive && u.tenant.isActive);
+    const opened: U[] = [];
+    for (const u of usable) {
+      if (await bcrypt.compare(data.password, u.passwordHash)) opened.push(u);
+    }
+    // Nothing opens: let the usual checks give the usual error.
+    if (opened.length === 0) return { user: usable[0] ?? users[0], linkIds: [] as string[] };
+
+    const staff = opened.filter((u) => !isPatientOnly(u.userRoles));
+    const pool = staff.length ? staff : opened;
+    const codeOk = (u: U) =>
+      !!data.twoFactorCode && !!u.twoFaSecret && authenticator.verify({ token: data.twoFactorCode, secret: u.twoFaSecret });
+    const user = pool.find((u) => u.is2faEnabled && codeOk(u)) ?? pool.find((u) => !u.is2faEnabled) ?? pool[0];
+    const linkIds = staff.filter((u) => u.id !== user.id && u.passwordHash !== user.passwordHash).map((u) => u.id);
+    return { user, linkIds };
   },
 
   /**
@@ -793,6 +847,18 @@ export const authService = {
         passwordResetExpires: null,
       },
     });
+    // Gap #002: the person's linked accounts in other hospitals (same email,
+    // same old password) take the new password too, so they stay linked. The
+    // emailed link proved the email is theirs.
+    await prisma.user.updateMany({
+      where: {
+        email: user.email,
+        passwordHash: user.passwordHash,
+        id: { not: user.id },
+        tenant: { slug: { not: '__platform__' } },
+      },
+      data: { passwordHash: hashedPassword },
+    });
 
     // Invalidate any existing refresh tokens. A hospital session runs as the
     // hospital copy of the user, so every row with this email is signed out.
@@ -848,6 +914,16 @@ export const authService = {
 
     const passwordHash = await bcrypt.hash(data.newPassword, env.BCRYPT_SALT_ROUNDS);
     await prisma.user.update({ where: { id: target.id }, data: { passwordHash } });
+    // Gap #002: a staff member's linked accounts in other hospitals share this
+    // password; change it in them too, so one sign-in still opens them all.
+    const linkedIds = target.tenant.slug === '__platform__'
+      ? []
+      : sameEmail
+          .filter((u) => u.id !== target.id && u.passwordHash === target.passwordHash && u.tenant.slug !== '__platform__')
+          .map((u) => u.id);
+    if (linkedIds.length) {
+      await prisma.user.updateMany({ where: { id: { in: linkedIds } }, data: { passwordHash } });
+    }
     await revokeTrustedDevices([me.id, ...sameEmail.map((u) => u.id)], 'password_changed');
 
     logger.info({ userId, credentialUserId: target.id }, 'Password changed');
@@ -1104,7 +1180,20 @@ export const authService = {
     await this.assertPhoneAvailable(phone, me.email);
 
     // Every per-tenant copy of this person (same email) carries the same phone.
-    await prisma.user.updateMany({ where: { email: me.email }, data: { phone } });
+    // An owner's platform account and its hospital copies are one person. A
+    // staff account only speaks for itself and its linked accounts (gap #002):
+    // another hospital may hold an account with this email that is not theirs.
+    const meRow = await prisma.user.findUnique({
+      where: { id: me.id },
+      select: { passwordHash: true, tenant: { select: { slug: true } } },
+    });
+    await prisma.user.updateMany({
+      where:
+        meRow?.tenant?.slug === '__platform__'
+          ? { email: me.email }
+          : { email: me.email, passwordHash: meRow?.passwordHash ?? '', tenant: { slug: { not: '__platform__' } } },
+      data: { phone },
+    });
     // A PIN set under the old number does not carry over to the new one.
     await revokeTrustedDevicesByEmail(me.email, 'phone_changed');
 

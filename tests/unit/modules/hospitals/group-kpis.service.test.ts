@@ -10,9 +10,9 @@ const OWNER = 'owner-1';
 const A = { id: 't-a', name: 'Akshit Hospital', slug: 'akshit-hospital', hospitalCode: 'HB6BE8', city: 'Dehradun', isActive: true };
 const B = { id: 't-b', name: 'Kunal Hospital', slug: 'kunal-hospital', hospitalCode: 'EPWX8L', city: null, isActive: true };
 
+/** The owner's own sign-in account (a platform account) holds these hospitals. */
 function ownerOf(...tenants: (typeof A)[]) {
-  p.user.findUnique.mockResolvedValue({ email: 'owner@example.com' });
-  p.user.findMany.mockResolvedValue([{ id: OWNER }, { id: 'hospital-scoped-login' }]);
+  p.user.findUnique.mockResolvedValue({ id: OWNER, tenant: { slug: '__platform__' } });
   p.tenantOwner.findMany.mockResolvedValue(tenants.map((tenant) => ({ tenant })));
 }
 
@@ -41,12 +41,12 @@ describe('kpiWindow: IST days ending today', () => {
 });
 
 describe('getGroupKpis', () => {
-  it('reads only the hospitals this owner holds, under any of their logins', async () => {
+  it('reads only the hospitals held by the owner sign-in account itself', async () => {
     ownerOf(A, B);
     await getGroupKpis(OWNER, 'today');
 
     expect(p.tenantOwner.findMany.mock.calls[0][0].where).toEqual({
-      userId: { in: [OWNER, 'hospital-scoped-login'] },
+      userId: { in: [OWNER] },
       tenant: { slug: { not: '__platform__' } },
     });
     for (const call of p.payment.groupBy.mock.calls) {
@@ -104,7 +104,17 @@ describe('getGroupKpis', () => {
     expect(out.totals.beds.occupancyPercent).toBeNull();
   });
 
-  it('lists a hospital once even when two of the owner\'s logins hold it', async () => {
+  it('gives nothing to an account in some hospital that only shares the owner email', async () => {
+    // Any hospital can create an account with any email; that is not the owner.
+    p.user.findUnique.mockResolvedValue({ id: 'staff-with-owner-email', tenant: { slug: 'other-hospital' } });
+    p.tenantOwner.findMany.mockResolvedValue([{ tenant: A }]);
+    const out = await getGroupKpis('staff-with-owner-email', 'today');
+    expect(out.hospitals).toEqual([]);
+    expect(p.tenantOwner.findMany).not.toHaveBeenCalled();
+    expect(p.payment.groupBy).not.toHaveBeenCalled();
+  });
+
+  it('lists a hospital once even when it is linked twice', async () => {
     ownerOf(A, A, B);
     const out = await getGroupKpis(OWNER, 'today');
     expect(out.hospitals.map((h) => h.id)).toEqual(['t-a', 't-b']);
