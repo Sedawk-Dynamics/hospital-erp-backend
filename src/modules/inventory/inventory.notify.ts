@@ -14,7 +14,7 @@ import { usersWithRoles } from '../../shared/notify';
 // point is best-effort and swallows errors (logged at warn).
 // ============================================================
 
-export const DEFAULT_ALERT_RECIPIENT_ROLES = ['inventory_manager', 'pharmacy_admin', 'admin'];
+export const DEFAULT_ALERT_RECIPIENT_ROLES = ['inventory_manager', 'pharmacy_admin', 'admin', 'hospital_manager'];
 
 /** Resolve the user IDs that should receive inventory alerts for a tenant. */
 export async function getAlertRecipientUserIds(

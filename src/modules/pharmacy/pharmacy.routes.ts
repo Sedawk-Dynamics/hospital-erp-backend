@@ -92,6 +92,7 @@ import {
 const WARD_STOCK_ROLES = [
   'super_admin',
   'admin',
+  'hospital_manager',
   'nurse',
   'nurse_admin',
   'pharmacist',

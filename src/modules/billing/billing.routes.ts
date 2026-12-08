@@ -174,7 +174,7 @@ billingRoutes.post(
 const gstSettingsOr = (module: string, action: string) => {
   const fallback = requirePermission(module, action);
   return (req: any, res: any, next: any) =>
-    (req.user?.roles ?? []).some((r: string) => r === 'admin' || r === 'super_admin')
+    (req.user?.roles ?? []).some((r: string) => r === 'admin' || r === 'hospital_manager' || r === 'super_admin')
       ? next()
       : fallback(req, res, next);
 };

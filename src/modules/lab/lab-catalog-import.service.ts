@@ -49,7 +49,7 @@ export interface ImportPlan {
   warnings: string[];
 }
 
-const EDITORS = new Set(['admin', 'super_admin']);
+const EDITORS = new Set(['admin', 'hospital_manager', 'super_admin']);
 
 const text = (v: unknown): string | null => {
   if (v === null || v === undefined) return null;

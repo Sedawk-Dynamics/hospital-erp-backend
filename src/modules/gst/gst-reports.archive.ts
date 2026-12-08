@@ -65,7 +65,7 @@ export const filedStatus = (lockedAt: Date | null | undefined) => (lockedAt ? 'f
  * `billing:approve`, which opens the reports, also covers the front desk and
  * the cashier; neither may reopen a return that has gone to the government.
  */
-export const GST_AMENDMENT_ROLES = ['super_admin', 'admin', 'billing_admin'] as const;
+export const GST_AMENDMENT_ROLES = ['super_admin', 'admin', 'hospital_manager', 'billing_admin'] as const;
 
 export function canAmendFiledPeriod(roles: readonly string[] | null | undefined): boolean {
   return (roles ?? []).some((r) => (GST_AMENDMENT_ROLES as readonly string[]).includes(r));

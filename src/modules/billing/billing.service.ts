@@ -5794,7 +5794,7 @@ export async function getOrCreateRunningIpBill(tenantId: string, admissionId: st
 const IP_CHARGE_CATEGORIES = new Set(['consultation', 'surgery', 'room', 'lab', 'radiology', 'pharmacy', 'procedure', 'consumable', 'other']);
 
 // Billing / hospital-admin roles that get full access to any IP ledger.
-const IP_LEDGER_FULL_ROLES = new Set(['super_admin', 'admin', 'billing_admin', 'front_desk', 'cashier']);
+const IP_LEDGER_FULL_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'billing_admin', 'front_desk', 'cashier']);
 // Nurse roles get READ-only access to any IP ledger + activity log (they need
 // the running clinical/financial picture for the patients they care for).
 const IP_LEDGER_NURSE_ROLES = new Set(['nurse', 'nurse_admin']);

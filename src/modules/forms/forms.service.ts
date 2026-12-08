@@ -30,7 +30,7 @@ import {
 // allowed to manage hospital forms; other roles get rejected even if
 // somebody mis-grants forms:create to them.
 const TEMPLATE_WRITER_ROLES = new Set(['super_admin']);
-const HOSPITAL_FORM_WRITER_ROLES = new Set(['admin', 'super_admin']);
+const HOSPITAL_FORM_WRITER_ROLES = new Set(['admin', 'hospital_manager', 'super_admin']);
 
 function assertCanWriteTemplates(roles: string[]): void {
   if (!roles.some((r) => TEMPLATE_WRITER_ROLES.has(r))) {

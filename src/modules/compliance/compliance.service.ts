@@ -1257,7 +1257,7 @@ export async function respondToOtSchedule(
   const isOwner =
     !!profileId && (profileId === request.doctorId || profileId === request.surgeonId);
   const canActOnBehalf =
-    !!data.onBehalf && roles.some((r) => r === 'admin' || r === 'super_admin' || r === 'ot_admin');
+    !!data.onBehalf && roles.some((r) => r === 'admin' || r === 'hospital_manager' || r === 'super_admin' || r === 'ot_admin');
   if (!isOwner && !canActOnBehalf) {
     throw AppError.forbidden('Only the requesting doctor or the surgeon can respond to this booking');
   }
@@ -1779,7 +1779,7 @@ export async function getOTAnalytics(tenantId: string, query: OtAnalyticsQuery) 
 // Managing operation theaters (rooms) is a hospital-admin concern — other OT
 // users (e.g. inventory_manager) can view + use theaters for scheduling but
 // cannot add / edit / delete them. admin = hospital admin, super_admin = platform.
-const HOSPITAL_ADMIN_ROLES = new Set(['super_admin', 'admin']);
+const HOSPITAL_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager']);
 function assertHospitalAdmin(roles: string[], action = 'manage operation theaters'): void {
   if (!roles.some((r) => HOSPITAL_ADMIN_ROLES.has(r))) {
     throw AppError.forbidden(`Only a hospital admin can ${action}.`);

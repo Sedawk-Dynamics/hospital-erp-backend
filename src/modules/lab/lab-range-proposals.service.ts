@@ -67,7 +67,7 @@ export const RANGE_APPROVER_ROLES = ['lab_supervisor', 'pathologist'] as const;
  * let an admin approve a range, and adding a role to their own account must not
  * turn them into one either.
  */
-export const RANGE_APPROVER_BLOCKED_ROLES = ['admin', 'super_admin', 'lab_technician'] as const;
+export const RANGE_APPROVER_BLOCKED_ROLES = ['admin', 'hospital_manager', 'super_admin', 'lab_technician'] as const;
 
 const roleKey = (name: string) => name.trim().toLowerCase().replace(/[\s-]+/g, '_');
 

@@ -92,7 +92,7 @@ export function normaliseTags(tags?: string[] | null): string[] {
 // Only super_admin manages platform-wide templates; hospital admin (+
 // super_admin) can clone them into their own catalog.
 const TEMPLATE_WRITER_ROLES = new Set(['super_admin']);
-const TEMPLATE_CLONER_ROLES = new Set(['super_admin', 'admin']);
+const TEMPLATE_CLONER_ROLES = new Set(['super_admin', 'admin', 'hospital_manager']);
 
 function assertCanWriteTemplates(roles: string[]): void {
   if (!roles.some((r) => TEMPLATE_WRITER_ROLES.has(r))) {

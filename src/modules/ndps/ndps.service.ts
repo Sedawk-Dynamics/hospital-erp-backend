@@ -14,7 +14,7 @@ import { recordDrugStockMovement } from '../pharmacy/pharmacy.stock-movement';
 // consumption) and Form 3H (daily account) with a location-aware chain of
 // custody from the Central Vault to the patient's bedside.
 
-const NDPS_ADMIN_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin']);
+const NDPS_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin']);
 const DISPOSAL_REASONS = new Set(['breakage', 'contamination', 'expiry', 'other']);
 
 function assertNdpsAdmin(roles: string[], action: string) {

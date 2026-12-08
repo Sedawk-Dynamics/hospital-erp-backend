@@ -56,7 +56,7 @@ import type {
 // Catalog edit role guard. Full schema edits (parameters, normal range, unit,
 // name, etc.). Lab roles (supervisor + technician) are now allowed to edit
 // parameters alongside admin/super_admin.
-const FULL_CATALOG_EDITORS = new Set(['admin', 'super_admin', 'lab_supervisor', 'lab_technician']);
+const FULL_CATALOG_EDITORS = new Set(['admin', 'hospital_manager', 'super_admin', 'lab_supervisor', 'lab_technician']);
 
 function canEditFullCatalog(roles: string[]): boolean {
   return roles.some((r) => FULL_CATALOG_EDITORS.has(r));

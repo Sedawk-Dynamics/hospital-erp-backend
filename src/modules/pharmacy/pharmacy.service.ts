@@ -103,7 +103,7 @@ import { DRUG_GST_CLASSIFIER_VERSION, inferCatalogDrugGst } from '../drug-master
 // inventory_manager is included because the drug-stock pages (formulary,
 // batches, catalog, GST) now live under the Inventory module and that role
 // owns inventory management across drugs + consumables.
-const PHARMACY_ADMIN_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin', 'inventory_manager']);
+const PHARMACY_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin', 'inventory_manager']);
 
 export function assertPharmacyAdmin(roles: string[], action = 'manage pharmacy master data'): void {
   if (!roles.some((r) => PHARMACY_ADMIN_ROLES.has(r))) {

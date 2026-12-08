@@ -13,7 +13,7 @@ hospitalSettingsRoutes.use('/follow-up-rules', followUpRulesRoutes);
 
 // The registration fee is money the hospital charges, so only the hospital
 // admin sets it — the same bar as the rest of Settings.
-const adminOnly = [authenticate, requireRoles('super_admin', 'admin')];
+const adminOnly = [authenticate, requireRoles('super_admin', 'admin', 'hospital_manager')];
 
 hospitalSettingsRoutes.get(
   '/registration-fee',
@@ -108,7 +108,7 @@ hospitalSettingsRoutes.get(
  * invalidates every invoice printed against it, so the counter roles
  * (front_desk, cashier) that hold billing:approve are deliberately left out.
  */
-export const GST_REGISTRATION_ROLES = ['super_admin', 'admin', 'billing_admin'] as const;
+export const GST_REGISTRATION_ROLES = ['super_admin', 'admin', 'hospital_manager', 'billing_admin'] as const;
 const gstRegistrationAccess = [authenticate, requireRoles(...GST_REGISTRATION_ROLES)];
 
 hospitalSettingsRoutes.put(

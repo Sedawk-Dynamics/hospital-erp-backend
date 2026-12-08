@@ -8,7 +8,7 @@ import { buildSearchTokens, normaliseAliases } from './lab-templates.service';
 import { formatRange, liveRanges, normaliseUnit, paramRange, rangeNameKey, rawParams } from './lab-range';
 import type { ParameterSpec } from './lab.validation';
 
-const RETIRE_ROLES = new Set(['admin', 'super_admin', 'lab_supervisor', 'pathologist']);
+const RETIRE_ROLES = new Set(['admin', 'hospital_manager', 'super_admin', 'lab_supervisor', 'pathologist']);
 
 export function assertCanRetire(roles: string[]): void {
   const keys = roles.map((r) => r.trim().toLowerCase().replace(/[\s-]+/g, '_'));

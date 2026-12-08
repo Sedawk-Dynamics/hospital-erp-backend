@@ -138,7 +138,7 @@ labRoutes.patch(
 // catalog, TEST PRICING, and order cancel/accept — a ward nurse must not get
 // those just to label a blood tube. (Same precedent as /admissions/:id/type.)
 const SAMPLE_HANDLER_ROLES = [
-  'nurse', 'nurse_admin', 'lab_technician', 'lab_supervisor', 'admin', 'super_admin',
+  'nurse', 'nurse_admin', 'lab_technician', 'lab_supervisor', 'admin', 'hospital_manager', 'super_admin',
 ] as const;
 labRoutes.post('/samples', authenticate, requireRoles(...SAMPLE_HANDLER_ROLES), validate(collectSampleSchema), controller.collectSample);
 labRoutes.get('/samples', authenticate, requirePermission('lab_orders', 'read'), validate(getSamplesSchema), controller.getSamples);

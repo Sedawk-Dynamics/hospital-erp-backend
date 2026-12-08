@@ -47,7 +47,7 @@ patientRoutes.post(
 patientRoutes.post(
   '/:id/death',
   authenticate,
-  requireRoles('doctor', 'admin', 'super_admin'),
+  requireRoles('doctor', 'admin', 'hospital_manager', 'super_admin'),
   validate(recordPatientDeathSchema),
   controller.recordDeath,
 );
@@ -58,7 +58,7 @@ patientRoutes.post(
 patientRoutes.delete(
   '/:id/death',
   authenticate,
-  requireRoles('admin', 'super_admin'),
+  requireRoles('admin', 'hospital_manager', 'super_admin'),
   validate(clearPatientDeathSchema),
   controller.clearDeath,
 );

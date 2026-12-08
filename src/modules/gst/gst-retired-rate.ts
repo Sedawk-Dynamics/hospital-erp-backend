@@ -17,7 +17,7 @@ export const ILLEGAL_RATE_CODE = 'GST_RATE_NOT_ALLOWED';
 
 /** Roles that may correct a medicine's GST rate — the formulary's own, plus finance. */
 export const GST_RATE_EDIT_ROLES = [
-  'super_admin', 'admin', 'pharmacy_admin', 'inventory_manager', 'billing_admin',
+  'super_admin', 'admin', 'hospital_manager', 'pharmacy_admin', 'inventory_manager', 'billing_admin',
 ] as const;
 
 export const WHO_CAN_FIX =

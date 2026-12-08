@@ -16,6 +16,9 @@ export const SYSTEM_ROLE_NAMES = [
   // Gap #200/#298: the Counsellor portal had no role of its own, so only admins
   // could use it. The frontend role-modules map already keys on this slug.
   'counsellor',
+  // Runs one hospital day to day: everything the hospital admin does there,
+  // except managing staff accounts and roles (see managerPermissions below).
+  'hospital_manager',
 ] as const;
 
 export const PERMISSION_MODULES = [
@@ -64,11 +67,27 @@ export function getRolePermissions(): Record<string, PermissionDef[]> {
   // covered automatically (no more per-feature permission gaps).
   const adminPermissions = allPermissions.filter((p) => p.module !== 'tenants');
 
+  // Hospital Manager = the hospital admin's permissions, but staff accounts and
+  // roles are view-only: no adding, editing, deactivating or deleting users,
+  // and no creating or changing roles or their permissions. Changing roles had
+  // to go too, or a manager could grant a role the right to add users, or
+  // promote a staff member to admin, and get the powers back that way.
+  const STAFF_ADMIN_MODULES = new Set(['users', 'roles']);
+  const VIEW_ACTIONS = new Set(['read', 'export']);
+  const managerPermissions = adminPermissions.filter(
+    (p) => !STAFF_ADMIN_MODULES.has(p.module) || VIEW_ACTIONS.has(p.action),
+  );
+
   return {
     super_admin: allPermissions,
 
     // Full control of every hospital module (see adminPermissions above).
     admin: adminPermissions,
+
+    // Everything the admin does in their hospital, but staff and roles are
+    // view-only (see managerPermissions above). Owner-only features are not
+    // permissions at all: they check ownership, which a manager never has.
+    hospital_manager: managerPermissions,
 
     doctor: [
       { module: 'patients', action: 'read' }, { module: 'patients', action: 'create' }, { module: 'patients', action: 'update' },
