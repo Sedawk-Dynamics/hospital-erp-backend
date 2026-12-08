@@ -3,6 +3,7 @@ import { hospitalsService } from './hospitals.service';
 import { sendResponse } from '../../shared/apiResponse';
 import { AuthenticatedRequest } from '../../shared/types';
 import { getGroupKpis, type KpiPeriod } from './group-kpis.service';
+import { previewCopy, runCopy } from './copy-masters.service';
 
 export const hospitalsController = {
   /** GET /hospitals/my/kpis?period=today|week|month — combined KPIs of every hospital I own. */
@@ -11,6 +12,26 @@ export const hospitalsController = {
       const period = (req.query.period as KpiPeriod | undefined) ?? 'today';
       const data = await getGroupKpis(req.user!.userId, period);
       sendResponse({ res, message: 'Combined KPIs retrieved successfully', data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /** POST /hospitals/copy-masters/preview — what a copy would add and overwrite. */
+  previewCopyMasters: async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const data = await previewCopy(req.user!.userId, req.body);
+      sendResponse({ res, message: 'Copy preview ready', data });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  /** POST /hospitals/copy-masters/run — copy exactly what was previewed. */
+  runCopyMasters: async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const data = await runCopy(req.user!.userId, req.body);
+      sendResponse({ res, message: 'Masters copied', data });
     } catch (error) {
       next(error);
     }

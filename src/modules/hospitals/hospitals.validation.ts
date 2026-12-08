@@ -4,6 +4,10 @@ import { z } from 'zod';
 export const KPI_PERIODS = ['today', 'week', 'month'] as const;
 export type KpiPeriod = (typeof KPI_PERIODS)[number];
 
+/** What an owner can copy from one of their hospitals to another (gap #002). */
+export const MASTER_KINDS = ['services', 'tariffs', 'rooms', 'roles'] as const;
+export type MasterKind = (typeof MASTER_KINDS)[number];
+
 export const createHospitalSchema = z.object({
   body: z.object({
     name: z
@@ -58,6 +62,32 @@ export const groupKpisSchema = z.object({
   query: z.object({
     period: z.enum(KPI_PERIODS).optional(),
   }),
+});
+
+const copyMastersBody = z
+  .object({
+    sourceTenantId: z.string({ required_error: 'Pick the hospital to copy from' }).uuid('Pick the hospital to copy from'),
+    targetTenantId: z.string({ required_error: 'Pick the hospital to copy into' }).uuid('Pick the hospital to copy into'),
+    masters: z
+      .array(z.enum(MASTER_KINDS, { errorMap: () => ({ message: 'Masters can be services, tariffs, rooms or roles' }) }))
+      .min(1, 'Pick at least one master to copy')
+      .max(MASTER_KINDS.length),
+  })
+  .refine((b) => b.sourceTenantId !== b.targetTenantId, {
+    message: 'The source and target are the same hospital. Pick a different hospital to copy into.',
+    path: ['targetTenantId'],
+  });
+
+export const copyMastersPreviewSchema = z.object({ body: copyMastersBody });
+
+export const copyMastersRunSchema = z.object({
+  body: copyMastersBody.and(
+    z.object({
+      fingerprint: z
+        .string({ required_error: 'Preview the copy first' })
+        .regex(/^[a-f0-9]{64}$/, 'Preview the copy first'),
+    }),
+  ),
 });
 
 export type CreateHospitalInput =z.infer<typeof createHospitalSchema>['body'];

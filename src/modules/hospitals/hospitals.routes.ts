@@ -8,6 +8,8 @@ import {
   updateHospitalSchema,
   hospitalIdParamSchema,
   groupKpisSchema,
+  copyMastersPreviewSchema,
+  copyMastersRunSchema,
 } from './hospitals.validation';
 
 const router = Router();
@@ -52,6 +54,26 @@ router.get(
   authenticate,
   validate(groupKpisSchema),
   hospitalsController.getGroupKpis,
+);
+
+// Copy masters (services, tariffs, rooms, roles) from one of my hospitals to
+// another (gap #002, Group Settings). Owners only: the service also checks the
+// caller owns BOTH hospitals. Preview changes nothing; run copies exactly what
+// the preview showed, and writes the audit log in both hospitals.
+router.post(
+  '/copy-masters/preview',
+  authenticate,
+  requireRoles('admin'),
+  validate(copyMastersPreviewSchema),
+  hospitalsController.previewCopyMasters,
+);
+
+router.post(
+  '/copy-masters/run',
+  authenticate,
+  requireRoles('admin'),
+  validate(copyMastersRunSchema),
+  hospitalsController.runCopyMasters,
 );
 
 // Get a specific hospital I own
