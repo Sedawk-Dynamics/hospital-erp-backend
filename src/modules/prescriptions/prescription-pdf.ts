@@ -1,4 +1,6 @@
 import { Response } from 'express';
+import fs from 'fs';
+import path from 'path';
 import { tintHex, type HospitalBranding } from '../../services/pdf-branding';
 import { createBrandedDocument, finalizeBrandedDocument } from '../../services/pdf-doc';
 import type { PdfTemplate } from '../../services/pdf-template';
@@ -42,6 +44,7 @@ interface RxData {
   } | null;
   doctor?: {
     specialization?: string | null; qualifications?: string | null; licenseNumber?: string | null;
+    signatureUrl?: string | null;
     user?: { firstName?: string | null; lastName?: string | null } | null;
     department?: { name?: string | null } | null;
   } | null;
@@ -265,11 +268,23 @@ export function streamPrescriptionPdf(
   ensure(64);
   pdf.moveDown(1.4);
   const sy = pdf.y;
+  // Printed signature image (when the doctor has uploaded one) sits just above
+  // the signature line. signatureUrl is a served path like `/uploads/x.png`;
+  // PDFKit needs the file on disk, so resolve it under the project's /uploads.
+  if (rx.doctor?.signatureUrl) {
+    const sigPath = path.join(process.cwd(), rx.doctor.signatureUrl.replace(/^\/+/, ''));
+    if (fs.existsSync(sigPath)) {
+      try {
+        pdf.image(sigPath, right - 150, sy - 10, { fit: [150, 34], align: 'right' });
+      } catch {
+        // Corrupt/unsupported image — fall through to the plain line + name.
+      }
+    }
+  }
   pdf.moveTo(right - 200, sy + 24).lineTo(right, sy + 24).strokeColor(INK).lineWidth(0.6).stroke();
   pdf.font(theme.font.bold).fontSize(9.5).fillColor(INK).text(drName, right - 200, sy + 28, { width: 200, align: 'right' });
   const drSub = [rx.doctor?.specialization, rx.doctor?.qualifications].filter(Boolean).join(', ');
   if (drSub) pdf.font(theme.font.regular).fontSize(8).fillColor(MUTED).text(drSub, right - 220, pdf.y, { width: 220, align: 'right' });
   if (rx.doctor?.licenseNumber) pdf.font(theme.font.regular).fontSize(8).fillColor(MUTED).text(`Reg. No: ${rx.doctor.licenseNumber}`, right - 220, pdf.y, { width: 220, align: 'right' });
-
   finalizeBrandedDocument({ pdf, branding, theme });
 }
