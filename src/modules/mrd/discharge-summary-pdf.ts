@@ -1,4 +1,6 @@
 import { Response } from 'express';
+import fs from 'fs';
+import path from 'path';
 import { type HospitalBranding } from '../../services/pdf-branding';
 import { createBrandedDocument, finalizeBrandedDocument } from '../../services/pdf-doc';
 import type { PdfTemplate } from '../../services/pdf-template';
@@ -32,6 +34,7 @@ export interface DischargeDocument {
     signerName: string | null;
     attestation: string | null;
     generatedAt: string;
+    signatureUrl: string | null;
   };
   patient: {
     name: string;
@@ -441,6 +444,19 @@ export function streamDischargeSummaryPdf(
   ensure(70);
   pdf.moveDown(1.2);
   const sy = pdf.y;
+  // Printed signature image (when the doctor has one) sits above the line.
+  // signatureUrl is a served path like `/uploads/x.png`; PDFKit needs the file
+  // on disk, so resolve it under the project's /uploads.
+  if (doc.meta.signatureUrl) {
+    const sigPath = path.join(process.cwd(), doc.meta.signatureUrl.replace(/^\/+/, ''));
+    if (fs.existsSync(sigPath)) {
+      try {
+        pdf.image(sigPath, right - 150, sy - 8, { fit: [150, 34], align: 'right' });
+      } catch {
+        // Corrupt/unsupported image — fall through to the plain line + name.
+      }
+    }
+  }
   pdf.moveTo(right - 200, sy + 26).lineTo(right, sy + 26).strokeColor(INK).lineWidth(0.6).stroke();
   // Gap 363: the signature is the SIGNING doctor's, with the signed time.
   const signer = signerDisplayName(doc.meta.signerName) ?? doc.admission.attendingDoctor;
