@@ -1,125 +1,52 @@
-import { Request,Response,NextFunction } from "express";
-import { detailsPatient,patientConditionDetails,reportDiagnosticReport,patientObservationsDetails,patientDiagnosisReport,fhirDataMeta,practitionerData,encounterData,organizationData,reportOP,reportIP,reportPrescription} from "./fhir.service";
+import { AuthenticatedRequest } from "@/shared/types";
+import { NextFunction, Response } from "express";
+import * as fhirService from './fhir.service';
+import { sendResponse } from "@/shared/apiResponse";
 
-export const patientDetails=async(req:Request,res:Response,next:NextFunction)=>{
+export const patientDetails=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
-        const patientId=req.params.id as string;
-        const results = await detailsPatient(patientId);
-        res.json(results );
+        const patientId=req.params!.id as string;
+        const tenantId=req.user!.tenantId as string;
+        const data=await fhirService.patientDetails(patientId,tenantId);
+        sendResponse({res,statusCode:200,message:"Patient details fetched",data});
     } catch (error) {
         next(error)
     }
 }
 
-export const patientCondition=async(req:Request,res:Response,next:NextFunction)=>{
+export const patientObservations=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
-        const patientId=req.query.patient as string;
-        const results = await patientConditionDetails(patientId);
-        res.json(results );
+        const patientId=req.query!.patient as string;
+        const tenantId=req.user!.tenantId as string;
+        const data=await fhirService.patientObservations(patientId,tenantId);
+        sendResponse({res,statusCode:200,message:"Patient Observations details fetched",data});
     } catch (error) {
         next(error)
     }
 }
 
-export const patientObservations=async(req:Request,res:Response,next:NextFunction)=>{
+export const patientDiagnosticReport=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
-        const patientId=req.query.patient as string;
-        const results = await patientObservationsDetails(patientId);
-        res.json(results );
-    } catch (error) {
-        next(error)
-    }
-}
-
-
-export const patientDiagnosticReport=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const patientId=req.query.patient as string;
-        const results = await patientDiagnosisReport(patientId);
-        res.json( results );
+        const patientId=req.query!.patient as string;
+        const tenantId=req.user!.tenantId as string;
+        const data=await fhirService.patientDiagnosticReport(patientId,tenantId);
+        sendResponse({res,statusCode:200,message:"Patient Diagnostic details fetched",data});
     } catch (error) {
         next(error)
     }
 }
 
 
-export const fhirMetaData=async(req:Request,res:Response,next:NextFunction)=>{
+export const patientMedicationRequest=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
-        const results = await fhirDataMeta();
-        res.json(results );
+         const patientId=req.query!.patient as string;
+        const tenantId=req.user!.tenantId as string;
+        const data=await fhirService.patientMedicationRequest(patientId,tenantId);
+        sendResponse({res,statusCode:200,message:"Patient Medication details fetched",data});
     } catch (error) {
-        next(error)
-    }
-}
-
-export const fhirPractitionerData=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const practitionerId=req.params.id as string;
-        const results = await practitionerData(practitionerId);
-        res.json(results );
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const fhirOrganizationData=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const organizationId=req.params.id as string;
-        const results = await organizationData(organizationId);
-        res.json(results );
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const fhirEncounterData=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const encounterId=req.params.id as string;
-        const results = await encounterData(encounterId);
-        res.json(results );
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const fhirOpReport=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const visitId=req.query.visitId as string;
-        const results = await reportOP(visitId);
-        res.json(results);
-    } catch (error) {
-        next(error)
+        next(error);
     }
 }
 
 
-export const fhirIpReport=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const visitId=req.query.visitId as string;
-        const results = await reportIP(visitId);
-        res.json(results);
-    } catch (error) {
-        next(error)
-    }
-}
 
-
-export const fhirPrescriptionReport=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const visitId=req.query.visitId as string;
-        const results = await reportPrescription(visitId);
-        res.json(results);
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const fhirDiagnosticReport=async(req:Request,res:Response,next:NextFunction)=>{
-    try {
-        const visitId=req.query.visitId as string;
-        const results = await reportDiagnosticReport(visitId);
-        res.json(results);
-    } catch (error) {
-        next(error)
-    }
-}

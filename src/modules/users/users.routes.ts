@@ -1,8 +1,9 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { usersController } from './users.controller';
 import { authenticate } from '../../middleware/authenticate';
 import { requirePermission, requireRoles } from '../../middleware/authorize';
 import { validate } from '../../middleware/validate';
+import { uploadSingle, getFileUrl } from '../../services/upload.service';
 import {
   createUserSchema,
   updateUserSchema,
@@ -16,6 +17,31 @@ import {
 
 const userRouter = Router();
 const roleRouter = Router();
+
+// When a user is created/updated with a signature image, the request arrives as
+// multipart/form-data: `doctorProfile` and `roleIds` come as JSON strings and
+// the image as `req.file`. This normalises that back into the JSON shape the
+// zod schemas + service expect, so the rest of the pipeline is unchanged.
+// For plain JSON requests (no file) it's a no-op.
+function normaliseUserMultipart(req: Request, _res: Response, next: NextFunction) {
+  try {
+    if (typeof req.body?.roleIds === 'string') {
+      req.body.roleIds = JSON.parse(req.body.roleIds);
+    }
+    if (typeof req.body?.doctorProfile === 'string') {
+      req.body.doctorProfile = JSON.parse(req.body.doctorProfile);
+    }
+    if (req.file) {
+      req.body.doctorProfile = {
+        ...(req.body.doctorProfile ?? {}),
+        signatureUrl: getFileUrl(req.file.filename),
+      };
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
 
 // ─── USER ROUTES ────────────────────────────────────────────────────────
 
@@ -64,6 +90,8 @@ userRouter.post(
   '/',
   authenticate,
   requirePermission('users', 'create'),
+  uploadSingle('signature'), 
+  normaliseUserMultipart,
   validate(createUserSchema),
   usersController.create,
 );
@@ -87,6 +115,8 @@ userRouter.put(
   '/:id',
   authenticate,
   requirePermission('users', 'update'),
+  uploadSingle('signature'),
+  normaliseUserMultipart,
   validate(updateUserSchema),
   usersController.update,
 );

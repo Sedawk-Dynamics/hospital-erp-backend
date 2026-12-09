@@ -2846,6 +2846,9 @@ model DoctorProfile {
   specialty        DoctorSpecialty? @map("specialty")
   qualifications   String?
   licenseNumber    String?  @map("license_number") @db.VarChar(100)
+  issuingCouncil   String?  @map("issuing_council") @db.VarChar(255)
+  licenseExpiry    DateTime? @map("license_expiry") @db.Date
+  signatureUrl     String?  @map("signature_url")
   experienceYears  Int?     @map("experience_years")
   consultationFee  Decimal? @map("consultation_fee") @db.Decimal(10, 2)
   // Days after a paid consultation with THIS doctor during which a return
