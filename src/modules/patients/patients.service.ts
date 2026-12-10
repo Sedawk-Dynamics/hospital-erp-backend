@@ -427,49 +427,50 @@ export async function create(tenantId: string, data: CreatePatientInput) {
   }
 
 
-  if(data.userId){
-    const platformSelf=await prisma.patient.findFirst({
-    where:{
-      userId:data.userId,
-      isSelf  :true,
-      tenant:{slug:'__platform__'}
+  if (data.userId) {
+    const platformSelf = await prisma.patient.findFirst({
+      where: {
+        userId: data.userId,
+        isSelf: true,
+        tenant: { slug: '__platform__' }
+      }
+    });
+
+    if (platformSelf) {
+      return prisma.patient.update({
+        where: { id: platformSelf.id },
+        data: {
+          tenantId,
+          mrn,
+          firstName: data.firstName,
+          lastName: data.lastName,
+          dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
+          gender: mapGender(data.gender) as any,
+          bloodGroup: data.bloodGroup,
+          phone: data.phone,
+          email: data.email || undefined,
+          addressLine1: data.address,
+          city: data.city,
+          state: data.state,
+          country: data.country,
+          postalCode: data.zipCode,
+          maritalStatus: data.maritalStatus,
+          nationality: data.nationality,
+          occupation: data.occupation,
+          religion: data.religion,
+          preferredLanguage: data.preferredLanguage,
+          referredBy: data.referredBy,
+          notes: data.notes,
+          idProofType: data.idProofType,
+          abhaNumber: data.abhaNumber || undefined,
+          idProofNumber: data.idProofNumber || data.nationalId,
+          isActive: true,
+        },
+      });
     }
-  });
-
-  if(platformSelf){
-    return prisma.patient.update({
-    where: { id: platformSelf.id },
-    data: { 
-      tenantId, 
-      mrn, 
-      firstName: data.firstName, 
-      lastName: data.lastName,
-      dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
-      gender: mapGender(data.gender) as any,
-      bloodGroup: data.bloodGroup,
-      phone: data.phone,
-      email: data.email || undefined,
-      addressLine1: data.address,
-      city: data.city,
-      state: data.state,
-      country: data.country,
-      postalCode: data.zipCode,
-      maritalStatus: data.maritalStatus,
-      nationality: data.nationality,
-      occupation: data.occupation,
-      religion: data.religion,
-      preferredLanguage: data.preferredLanguage,
-      referredBy: data.referredBy,
-      notes: data.notes,
-      abhaNumber: data.abhaNumber || undefined,
-      idProofNumber: data.nationalId,
-      isActive: true,
-    },
-  });
-  }
   }
 
-  
+
   const patient = await prisma.patient.create({
     data: {
       mrn,
@@ -497,10 +498,41 @@ export async function create(tenantId: string, data: CreatePatientInput) {
       referredBy: data.referredBy,
       notes: data.notes,
       abhaNumber: data.abhaNumber || undefined,
-      idProofNumber: data.nationalId,
+      idProofType: data.idProofType,
+      idProofNumber: data.idProofNumber || data.nationalId,
       isActive: true,
     },
   });
+
+  // Record consents captured at registration — one row per ticked consent.
+  const consentRows: {
+    patientId: string;
+    consentType: 'treatment' | 'data_sharing';
+    title: string;
+    status: 'given';
+    givenAt: Date;
+  }[] = [];
+  if (data.consentTreatment) {
+    consentRows.push({
+      patientId: patient.id,
+      consentType: 'treatment',
+      title: 'Consent to Treatment',
+      status: 'given',
+      givenAt: new Date(),
+    });
+  }
+  if (data.consentDataSharing) {
+    consentRows.push({
+      patientId: patient.id,
+      consentType: 'data_sharing',
+      title: 'Consent to Data Sharing / ABHA',
+      status: 'given',
+      givenAt: new Date(),
+    });
+  }
+  if (consentRows.length > 0) {
+    await prisma.patientConsent.createMany({ data: consentRows as any });
+  }
 
   logger.info(
     { tenantId, patientId: patient.id, mrn, userId: data.userId, relationship },
@@ -608,6 +640,7 @@ async function buildPatientSearchOr(tenantId: string, rawSearch: string) {
   } else {
     or.push({ phone: { contains: search } });
   }
+
   return or;
 }
 
@@ -774,7 +807,9 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   if (data.referredBy !== undefined) updateData.referredBy = data.referredBy;
   if (data.notes !== undefined) updateData.notes = data.notes;
   if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber || null;
-  if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId;
+  if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
+  if (data.idProofNumber !== undefined) updateData.idProofNumber = data.idProofNumber;
+  else if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
 
   const patient = await prisma.patient.update({
@@ -795,27 +830,56 @@ export async function search(tenantId: string, query: SearchPatientsQuery) {
     return [];
   }
 
-  const patients = await prisma.patient.findMany({
-    where: {
-      tenantId,
-      isActive: true,
-      OR: await buildPatientSearchOr(tenantId, searchTerm),
-    },
-    select: {
-      id: true,
-      mrn: true,
-      firstName: true,
-      lastName: true,
-      dateOfBirth: true,
-      gender: true,
-      phone: true,
-      email: true,
-    },
-    take: 20,
-    orderBy: { firstName: 'asc' },
-  });
+  const digits = searchTerm.replace(/\D/g, '');
 
-  return patients;
+  const rows = await prisma.$queryRaw<
+    {
+      id: string;
+      mrn: string;
+      firstName: string;
+      lastName: string | null;
+      dateOfBirth: Date | null;
+      gender: string | null;
+      phone: string | null;
+      email: string | null;
+      score: number;
+    }[]
+  >`
+    SELECT
+      id,
+      mrn,
+      first_name  AS "firstName",
+      last_name   AS "lastName",
+      date_of_birth AS "dateOfBirth",
+      gender,
+      phone,
+      email,
+      CASE
+        WHEN mrn = ${searchTerm}         THEN 1.0
+        WHEN abha_number = ${searchTerm} THEN 1.0
+        WHEN ${digits} <> '' AND phone = ${digits} THEN 1.0
+        ELSE GREATEST(
+  similarity(first_name, ${searchTerm}),
+  similarity(COALESCE(last_name, ''), ${searchTerm}),
+  similarity(first_name || ' ' || COALESCE(last_name, ''), ${searchTerm})
+)
+      END AS score
+    FROM patients
+    WHERE tenant_id = ${tenantId}
+      AND is_active = true
+      AND (
+        mrn = ${searchTerm}
+        OR abha_number = ${searchTerm}
+        OR (${digits} <> '' AND phone = ${digits})
+        OR first_name % ${searchTerm}
+        OR last_name % ${searchTerm}
+        OR (first_name || ' ' || COALESCE(last_name, '')) % ${searchTerm}
+      )
+    ORDER BY score DESC
+    LIMIT 20;
+  `;
+
+  return rows;
 }
 
 /**
@@ -877,9 +941,8 @@ export async function globalLookup(params: { phone?: string; abha?: string }) {
   // would quietly replace the identity of the person actually being registered.
   const personOf = (r: (typeof rows)[number]) => {
     if (r.abhaNumber) return `a:${r.abhaNumber}`;
-    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${
-      r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
-    }`;
+    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
+      }`;
     const anchor = r.userId ? `u:${r.userId}` : r.phone ? `p:${phoneLast10(r.phone)}` : `id:${r.id}`;
     return `${anchor}|${who}`;
   };
@@ -1005,9 +1068,8 @@ export async function globalPatientSearch(tenantId: string, rawSearch: string) {
   // to share a name stay apart.
   const personKey = (r: (typeof rows)[number]) => {
     if (r.abhaNumber) return `a:${r.abhaNumber}`;
-    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${
-      r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
-    }`;
+    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
+      }`;
     const anchor = r.userId ? `u:${r.userId}` : r.phone ? `p:${phoneLast10(r.phone)}` : `id:${r.id}`;
     return `${anchor}|${who}`;
   };
