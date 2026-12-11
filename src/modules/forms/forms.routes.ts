@@ -22,6 +22,7 @@ import {
   archiveFormSchema,
   createSubmissionSchema,
   listSubmissionsQuerySchema,
+  submissionsSummaryQuerySchema,
   submissionIdParam,
 } from './forms.validation';
 
@@ -87,6 +88,16 @@ formsRoutes.get(
   requirePermission('forms', 'read'),
   validate(listSubmissionsQuerySchema),
   controller.listSubmissions,
+);
+
+// Gap 036 — the forms report. Before `/submissions/:id` so `summary` is not
+// read as an id.
+formsRoutes.get(
+  '/submissions/summary',
+  authenticate,
+  requirePermission('forms', 'read'),
+  validate(submissionsSummaryQuerySchema),
+  controller.submissionsSummary,
 );
 
 formsRoutes.get(

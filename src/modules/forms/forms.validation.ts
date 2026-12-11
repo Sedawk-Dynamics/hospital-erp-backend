@@ -381,12 +381,28 @@ export const createSubmissionSchema = z.object({
   }),
 });
 
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+
 export const listSubmissionsQuerySchema = z.object({
   query: paginationSchema.extend({
     patientId: z.string().uuid().optional(),
     formId: z.string().uuid().optional(),
     visitId: z.string().uuid().optional(),
     admissionId: z.string().uuid().optional(),
+    // Gap 036 — the submissions inbox: who submitted, between which IST days,
+    // and a patient name / MRN / phone search.
+    submittedById: z.string().uuid().optional(),
+    from: ymd.optional(),
+    to: ymd.optional(),
+    search: z.string().trim().max(100).optional(),
+  }),
+});
+
+/** Gap 036 — submissions per form over a date range (the forms report). */
+export const submissionsSummaryQuerySchema = z.object({
+  query: z.object({
+    from: ymd.optional(),
+    to: ymd.optional(),
   }),
 });
 
@@ -404,3 +420,4 @@ export type CreateSubmissionInput = z.infer<typeof createSubmissionSchema>['body
 export type ListTemplatesQuery = z.infer<typeof listTemplatesQuerySchema>['query'];
 export type ListHospitalFormsQuery = z.infer<typeof listHospitalFormsQuerySchema>['query'];
 export type ListSubmissionsQuery = z.infer<typeof listSubmissionsQuerySchema>['query'];
+export type SubmissionsSummaryQuery = z.infer<typeof submissionsSummaryQuerySchema>['query'];

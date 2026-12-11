@@ -183,6 +183,16 @@ export async function listSubmissions(req: AuthenticatedRequest, res: Response, 
   }
 }
 
+export async function submissionsSummary(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId } = ctx(req);
+    const data = await service.submissionsSummary(tenantId, req.query as never);
+    sendResponse({ res, message: 'Submissions summary retrieved', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function getSubmission(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
     const { tenantId } = ctx(req);

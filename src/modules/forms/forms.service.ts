@@ -5,6 +5,8 @@ import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
 import { getPaginationParams } from '../../shared/pagination';
 import { resolveVisitContext } from '../../shared/visit-context';
+import { writeAudit, type AuditActionType } from '../../shared/audit';
+import { istDayEnd, istDayStart } from '../../shared/date.utils';
 import {
   formSchemaShape,
   DURATION_UNITS,
@@ -20,7 +22,25 @@ import {
   type ListTemplatesQuery,
   type ListHospitalFormsQuery,
   type ListSubmissionsQuery,
+  type SubmissionsSummaryQuery,
 } from './forms.validation';
+
+// Gap 036: every change to a hospital form, and every submission, is written to
+// the audit log with who did it and when. The actor falls back to the request's
+// signed-in user where the caller does not pass one.
+const FORM_ENTITY = 'hospital_form';
+const SUBMISSION_ENTITY = 'form_submission';
+
+function auditForm(
+  tenantId: string,
+  userId: string | undefined,
+  action: AuditActionType,
+  formId: string,
+  description: string,
+  extra: { oldValues?: unknown; newValues?: unknown; reason?: string } = {},
+) {
+  return writeAudit({ tenantId, userId, action, entityType: FORM_ENTITY, entityId: formId, description, ...extra });
+}
 
 // ─────────────────────────────────────────────────────────────
 // Role guards
@@ -477,6 +497,14 @@ export async function createHospitalForm(
     },
   });
   logger.info({ id: form.id, tenantId, name: form.name, published: publish }, 'Hospital form created');
+  await auditForm(
+    tenantId,
+    userId,
+    'create',
+    form.id,
+    publish ? `Created and published form "${form.name}" (v1)` : `Created draft form "${form.name}"`,
+    { newValues: { name: form.name, category: form.category, published: publish, version: 1 } },
+  );
   return presentHospitalForm(form, true);
 }
 
@@ -490,7 +518,16 @@ export async function updateHospitalForm(
   assertCanManageHospitalForms(roles);
   const existing = await prisma.hospitalForm.findFirst({
     where: { id, tenantId },
-    select: { id: true, version: true, archivedAt: true, isPublished: true, schema: true, draftSchema: true },
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      version: true,
+      archivedAt: true,
+      isPublished: true,
+      schema: true,
+      draftSchema: true,
+    },
   });
   if (!existing) throw AppError.notFound('Form not found');
   if (existing.archivedAt) {
@@ -546,6 +583,33 @@ export async function updateHospitalForm(
   if (patch.isPublished) {
     logger.info({ id, tenantId, version: patch.version }, 'Hospital form published');
   }
+
+  const changed = (['name', 'description', 'category'] as const).filter(
+    (k) => data[k] !== undefined && data[k] !== (existing as Record<string, unknown>)[k],
+  );
+  const edited = changed.length > 0 || data.schema !== undefined;
+  if (patch.isPublished) {
+    await auditForm(tenantId, userId, 'update', id, `Published form "${form.name}" as v${form.version}`, {
+      oldValues: { version: existing.isPublished ? existing.version : null },
+      newValues: { version: form.version, published: true },
+    });
+  } else if (edited) {
+    const pending = existing.isPublished && data.schema !== undefined;
+    await auditForm(
+      tenantId,
+      userId,
+      'update',
+      id,
+      `Edited form "${form.name}"${pending ? ' (unpublished changes; staff still see the published version)' : ''}`,
+      {
+        oldValues: Object.fromEntries(changed.map((k) => [k, (existing as Record<string, unknown>)[k] ?? null])),
+        newValues: {
+          ...Object.fromEntries(changed.map((k) => [k, data[k] ?? null])),
+          ...(data.schema !== undefined ? { fieldsEdited: true } : {}),
+        },
+      },
+    );
+  }
   return presentHospitalForm(form, true);
 }
 
@@ -564,7 +628,7 @@ export async function discardHospitalFormDraft(tenantId: string, roles: string[]
   assertCanManageHospitalForms(roles);
   const existing = await prisma.hospitalForm.findFirst({
     where: { id, tenantId },
-    select: { id: true, isPublished: true, draftSchema: true, archivedAt: true },
+    select: { id: true, name: true, isPublished: true, draftSchema: true, archivedAt: true },
   });
   if (!existing) throw AppError.notFound('Form not found');
   if (existing.archivedAt) {
@@ -577,6 +641,9 @@ export async function discardHospitalFormDraft(tenantId: string, roles: string[]
     where: { id },
     data: { draftSchema: Prisma.DbNull },
   });
+  if (existing.draftSchema != null) {
+    await auditForm(tenantId, undefined, 'update', id, `Discarded unpublished changes to form "${existing.name}"`);
+  }
   return presentHospitalForm(form, true);
 }
 
@@ -612,6 +679,9 @@ export async function cloneTemplateToHospital(
       publishedById: userId,
     },
   });
+  await auditForm(tenantId, userId, 'create', form.id, `Added form "${form.name}" from template "${tpl.name}" (published v1)`, {
+    newValues: { templateId: tpl.id, name: form.name, published: true, version: 1 },
+  });
   return presentHospitalForm(form, true);
 }
 
@@ -625,7 +695,7 @@ export async function archiveHospitalForm(
   assertCanManageHospitalForms(roles);
   const existing = await prisma.hospitalForm.findFirst({
     where: { id, tenantId },
-    select: { id: true, archivedAt: true },
+    select: { id: true, name: true, archivedAt: true },
   });
   if (!existing) throw AppError.notFound('Form not found');
   if (existing.archivedAt) throw AppError.badRequest('Form is already archived');
@@ -636,6 +706,12 @@ export async function archiveHospitalForm(
       archivedById: userId,
       archiveReason: data.reason ?? null,
     },
+  });
+  // Archived, never deleted: past submissions stay readable and it can be restored.
+  await auditForm(tenantId, userId, 'update', id, `Archived form "${existing.name}"`, {
+    reason: data.reason ?? undefined,
+    oldValues: { archived: false },
+    newValues: { archived: true },
   });
   return presentHospitalForm(form, true);
 }
@@ -648,13 +724,17 @@ export async function restoreHospitalForm(
   assertCanManageHospitalForms(roles);
   const existing = await prisma.hospitalForm.findFirst({
     where: { id, tenantId },
-    select: { id: true, archivedAt: true },
+    select: { id: true, name: true, archivedAt: true },
   });
   if (!existing) throw AppError.notFound('Form not found');
   if (!existing.archivedAt) throw AppError.badRequest('Form is not archived');
   const form = await prisma.hospitalForm.update({
     where: { id },
     data: { archivedAt: null, archivedById: null, archiveReason: null },
+  });
+  await auditForm(tenantId, undefined, 'update', id, `Restored form "${existing.name}"`, {
+    oldValues: { archived: true },
+    newValues: { archived: false },
   });
   return presentHospitalForm(form, true);
 }
@@ -764,16 +844,61 @@ export async function createSubmission(
     },
   });
   logger.info({ id: submission.id, formId: form.id, patientId: body.patientId }, 'Form submission saved');
+  await writeAudit({
+    tenantId,
+    userId,
+    action: 'create',
+    entityType: SUBMISSION_ENTITY,
+    entityId: submission.id,
+    description: `Submitted form "${submission.form?.name ?? 'form'}" (v${form.version})`,
+    newValues: {
+      formId: form.id,
+      formVersion: form.version,
+      patientId: body.patientId,
+      visitId: submission.visitId ?? null,
+      admissionId: submission.admissionId ?? null,
+    },
+  });
   return submission;
+}
+
+/** Submitted between two IST days, inclusive. Either end may be open. */
+function submittedBetween(from?: string, to?: string): Prisma.DateTimeFilter | undefined {
+  if (!from && !to) return undefined;
+  return {
+    ...(from ? { gte: istDayStart(from) } : {}),
+    ...(to ? { lte: istDayEnd(to) } : {}),
+  };
+}
+
+/** Each typed word must appear in the patient's name, MRN or phone. */
+function patientSearch(search?: string): Prisma.PatientWhereInput | undefined {
+  const words = (search ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 5);
+  if (!words.length) return undefined;
+  return {
+    AND: words.map((w) => ({
+      OR: [
+        { firstName: { contains: w, mode: 'insensitive' as const } },
+        { lastName: { contains: w, mode: 'insensitive' as const } },
+        { mrn: { contains: w, mode: 'insensitive' as const } },
+        { phone: { contains: w } },
+      ],
+    })),
+  };
 }
 
 export async function listSubmissions(tenantId: string, query: ListSubmissionsQuery) {
   const { skip, take, page, limit } = getPaginationParams(query);
-  const where: Record<string, unknown> = { tenantId };
+  const where: Prisma.HospitalFormSubmissionWhereInput = { tenantId };
   if (query.patientId) where.patientId = query.patientId;
   if (query.formId) where.formId = query.formId;
   if (query.visitId) where.visitId = query.visitId;
   if (query.admissionId) where.admissionId = query.admissionId;
+  if (query.submittedById) where.submittedById = query.submittedById;
+  const when = submittedBetween(query.from, query.to);
+  if (when) where.createdAt = when;
+  const patient = patientSearch(query.search);
+  if (patient) where.patient = patient;
 
   const [items, total] = await Promise.all([
     prisma.hospitalFormSubmission.findMany({
@@ -784,11 +909,51 @@ export async function listSubmissions(tenantId: string, query: ListSubmissionsQu
       include: {
         submittedBy: { select: { id: true, firstName: true, lastName: true } },
         form: { select: { id: true, name: true, category: true, archivedAt: true } },
+        // The inbox names the patient on each row.
+        patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
       },
     }),
     prisma.hospitalFormSubmission.count({ where }),
   ]);
   return { items, total, page, limit };
+}
+
+/**
+ * Gap 036 — the forms report: how many times each form was filled in between
+ * two IST days, and when it was last filled. Archived forms still count.
+ */
+export async function submissionsSummary(tenantId: string, query: SubmissionsSummaryQuery) {
+  const where: Prisma.HospitalFormSubmissionWhereInput = { tenantId };
+  const when = submittedBetween(query.from, query.to);
+  if (when) where.createdAt = when;
+
+  const groups = await prisma.hospitalFormSubmission.groupBy({
+    by: ['formId'],
+    where,
+    _count: { _all: true },
+    _max: { createdAt: true },
+  });
+  const forms = groups.length
+    ? await prisma.hospitalForm.findMany({
+        where: { tenantId, id: { in: groups.map((g) => g.formId) } },
+        select: { id: true, name: true, category: true, archivedAt: true },
+      })
+    : [];
+  const byId = new Map(forms.map((f) => [f.id, f]));
+  const rows = groups
+    .map((g) => {
+      const f = byId.get(g.formId);
+      return {
+        formId: g.formId,
+        name: f?.name ?? 'Unknown form',
+        category: f?.category ?? null,
+        archived: !!f?.archivedAt,
+        count: g._count._all,
+        lastSubmittedAt: g._max.createdAt,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return { total: rows.reduce((n, r) => n + r.count, 0), forms: rows };
 }
 
 export async function getSubmission(tenantId: string, id: string) {
