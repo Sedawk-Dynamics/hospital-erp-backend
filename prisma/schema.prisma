@@ -2343,6 +2343,12 @@ model Patient {
   deceasedRecordedBy String?             @map("deceased_recorded_by")
   deceasedNote       String?             @map("deceased_note")
   isActive           Boolean             @default(true) @map("is_active")
+  /// Gap 031: set when this record was merged into another (the kept record).
+  /// A merged record is deactivated, never deleted, and keeps its own MRN, so
+  /// that old MRN still finds the patient through this link. Who merged them
+  /// and why is in the audit log.
+  mergedIntoId       String?             @map("merged_into_id")
+  mergedAt           DateTime?           @map("merged_at")
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @default(now()) @updatedAt @map("updated_at")
 
@@ -2422,6 +2428,7 @@ model Patient {
   mccdCertificates          MccdCertificate[]
 
   @@unique([tenantId, mrn])
+  @@index([mergedIntoId])
   @@map("patients")
 }
 

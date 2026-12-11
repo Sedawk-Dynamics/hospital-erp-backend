@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { paginationSchema } from '../../shared/pagination';
 import { isFutureISTDate } from '../../shared/date.utils';
+import {
+  ID_PROOF_TYPES,
+  abhaProblem,
+  idNumberProblem,
+  normaliseIdNumber,
+} from '../../shared/identity-documents';
 
 // Gap 329: a date of birth after today (IST) is a typo, not a patient. Today is
 // allowed — a newborn is registered on the day they are born.
@@ -16,6 +22,60 @@ export const RELATIONSHIPS = [
   'guardian',
   'other',
 ] as const;
+
+const isoDate = (label: string) =>
+  z.string().refine((val) => !isNaN(Date.parse(val)), { message: `Invalid ${label}` });
+
+/**
+ * The registration consent: the patient — or, for a child or someone who
+ * cannot sign, their guardian — agrees to be treated and to the hospital
+ * keeping their health record. Saved as a PatientConsent row.
+ */
+const registrationConsentSchema = z
+  .object({
+    givenBy: z.enum(['patient', 'guardian']),
+    guardianName: z.string().trim().max(100).optional(),
+  })
+  .refine((c) => c.givenBy !== 'guardian' || !!c.guardianName, {
+    message: "Enter the guardian's name",
+    path: ['guardianName'],
+  });
+
+/** The patient's insurance card, captured at the desk. Saved as an InsurancePolicy. */
+const registrationInsuranceSchema = z
+  .object({
+    insurerId: z.string().uuid('Choose the insurance company'),
+    tpaId: z.string().uuid('Invalid TPA').optional(),
+    policyNumber: z.string().trim().min(1, 'Enter the policy number').max(100),
+    validFrom: isoDate('policy start date'),
+    validTo: isoDate('policy end date'),
+  })
+  .refine((i) => Date.parse(i.validTo) >= Date.parse(i.validFrom), {
+    message: 'Policy end date must be on or after the start date',
+    path: ['validTo'],
+  });
+
+/**
+ * ID proof and ABHA checks shared by create and update. An ID number with a
+ * type must have that type's shape; a bare number (older callers send one with
+ * no type) is only length-checked by the field itself.
+ */
+function checkIdentityNumbers(
+  body: { idProofType?: string | null; nationalId?: string | null; abhaNumber?: string | null },
+  ctx: z.RefinementCtx,
+) {
+  if (body.idProofType) {
+    const problem = idNumberProblem(
+      body.idProofType as (typeof ID_PROOF_TYPES)[number],
+      normaliseIdNumber(body.nationalId ?? ''),
+    );
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem, path: ['nationalId'] });
+  }
+  if (body.abhaNumber) {
+    const problem = abhaProblem(body.abhaNumber);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem, path: ['abhaNumber'] });
+  }
+}
 
 export const createPatientSchema = z.object({
   body: z.object({
@@ -43,11 +103,14 @@ export const createPatientSchema = z.object({
     occupation: z.string().max(200).optional(),
     religion: z.string().max(100).optional(),
     preferredLanguage: z.string().max(50).optional(),
+    idProofType: z.enum(ID_PROOF_TYPES).optional(),
     nationalId: z.string().max(100).optional(),
     insurancePolicyNumber: z.string().max(100).optional(),
     referredBy: z.string().max(200).optional(),
     notes: z.string().max(2000).optional(),
     abhaNumber: z.string().max(20).optional(),
+    consent: registrationConsentSchema.optional(),
+    insurance: registrationInsuranceSchema.optional(),
     // Link this profile to an account-holder User. If omitted the patient is standalone.
     userId: z.string().uuid('Invalid user ID').optional(),
     // Relationship of this patient profile to the account-holder user.
@@ -58,7 +121,7 @@ export const createPatientSchema = z.object({
     // genuinely share a name, a date of birth and a phone. Front desk sets this
     // only after being shown the record it would duplicate.
     allowDuplicate: z.boolean().optional(),
-  }),
+  }).superRefine(checkIdentityNumbers),
 });
 
 export const updatePatientSchema = z.object({
@@ -93,13 +156,14 @@ export const updatePatientSchema = z.object({
     occupation: z.string().max(200).optional().nullable(),
     religion: z.string().max(100).optional().nullable(),
     preferredLanguage: z.string().max(50).optional().nullable(),
+    idProofType: z.enum(ID_PROOF_TYPES).optional().nullable(),
     nationalId: z.string().max(100).optional().nullable(),
     insurancePolicyNumber: z.string().max(100).optional().nullable(),
     referredBy: z.string().max(200).optional().nullable(),
     notes: z.string().max(2000).optional().nullable(),
     abhaNumber: z.string().max(20).optional().nullable(),
     isActive: z.boolean().optional(),
-  }),
+  }).superRefine(checkIdentityNumbers),
   params: z.object({
     id: z.string().uuid('Invalid patient ID'),
   }),
@@ -188,6 +252,27 @@ export const mergeTemporaryPatientSchema = z.object({
     targetPatientId: z.string().uuid('Invalid target patient ID'),
   }),
   params: z.object({ id: z.string().uuid('Invalid patient ID') }),
+});
+
+// Gap 031: merging two registered records of one patient.
+const mergeSide = z.enum(['keep', 'merge']);
+
+export const duplicateMergePreviewSchema = z.object({
+  params: z.object({ id: z.string().uuid('Invalid patient ID') }),
+  query: z.object({ mergeId: z.string().uuid('Choose the duplicate record') }),
+});
+
+export const duplicateMergeSchema = z.object({
+  params: z.object({ id: z.string().uuid('Invalid patient ID') }),
+  body: z.object({
+    mergeId: z.string().uuid('Choose the duplicate record'),
+    reason: z
+      .string()
+      .trim()
+      .min(10, 'Say why these are the same patient (at least 10 characters)')
+      .max(500, 'Keep the reason under 500 characters'),
+    choices: z.record(mergeSide).optional(),
+  }),
 });
 
 export const addEmergencyContactSchema = z.object({

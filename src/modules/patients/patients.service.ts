@@ -23,6 +23,18 @@ import type {
 } from './patients.validation';
 import { fullName } from '../../shared/person-name';
 import { isFutureISTDate, istDayStart, istDayEnd } from '../../shared/date.utils';
+import { writeAudit } from '../../shared/audit';
+import {
+  ID_PROOF_LABELS,
+  abhaDigits,
+  formatAbha,
+  maskIdNumber,
+  normaliseIdNumber,
+  type IdProofType,
+} from '../../shared/identity-documents';
+import { looksLikeSamePerson, rankMatches, scoreMatch, type MatchResult } from '../../shared/patient-name-match';
+import { similarNamePatientIds } from './patients.fuzzy';
+import { abhaPatientIds, lastVisitByPatient, oldMrnTargets } from './patients.search-support';
 
 /** Gap 329: refuse a future DOB even from callers that skip the route schema. */
 function assertDobNotFuture(dob?: string | null) {
@@ -289,8 +301,262 @@ function isSamePerson(row: PhoneMatchRow, data: CreatePatientInput): boolean {
   );
 }
 
-export async function create(tenantId: string, data: CreatePatientInput) {
+/** What a duplicate-registration conflict carries back to the desk. */
+type DuplicateBasis = 'name_dob' | 'abha' | 'id_proof' | 'similar_name';
+
+/**
+ * Gap 031: a possible duplicate the exact checks cannot see — the same date of
+ * birth and the name spelt another way ("Priya Varma" for Priya Verma). Returns
+ * the first such patient at this hospital, or null.
+ */
+async function findSimilarlyNamedTwin(tenantId: string, data: CreatePatientInput): Promise<PhoneMatchRow | null> {
+  if (!data.dateOfBirth) return null;
+  const day = new Date(data.dateOfBirth).toISOString().slice(0, 10);
+  const sameDay = await prisma.$queryRaw<PhoneMatchRow[]>`
+    SELECT id, user_id, mrn, first_name, last_name, date_of_birth, gender, phone
+    FROM patients
+    WHERE tenant_id = ${tenantId}
+      AND is_active = true
+      AND merged_into_id IS NULL
+      AND date_of_birth = ${day}::date
+    ORDER BY created_at
+    LIMIT 200
+  `;
+  const typed = {
+    firstName: data.firstName,
+    lastName: data.lastName ?? null,
+    dateOfBirth: day,
+    gender: mapGender(data.gender) ?? null,
+    phone: data.phone,
+  };
+  return (
+    sameDay.find(
+      (r) =>
+        looksLikeSamePerson(typed, {
+          firstName: r.first_name,
+          lastName: r.last_name,
+          dateOfBirth: r.date_of_birth,
+          gender: r.gender,
+          phone: r.phone,
+        }).likely,
+    ) ?? null
+  );
+}
+
+function duplicatePatientError(
+  message: string,
+  row: PhoneMatchRow,
+  matchedOn: DuplicateBasis,
+  canRegisterAnyway: boolean,
+) {
+  // The matched record travels with the error: front desk is shown it and
+  // picks — use this patient, or (where two people really can match) register
+  // anyway — instead of reading an MRN out of a toast and going to search for it.
+  return AppError.conflict(message, 'DUPLICATE_PATIENT', {
+    matchedOn,
+    canRegisterAnyway,
+    patient: {
+      id: row.id,
+      mrn: row.mrn,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      dateOfBirth: row.date_of_birth,
+      gender: row.gender,
+      phone: row.phone,
+    },
+  });
+}
+
+interface IdentityMatchRow extends PhoneMatchRow {
+  tenant_id: string;
+  is_active: boolean;
+}
+
+const rowName = (r: PhoneMatchRow) => fullName({ firstName: r.first_name, lastName: r.last_name });
+
+/**
+ * ABHA and ID-proof numbers each belong to one person, so a match on either is
+ * a stronger duplicate signal than name and date of birth — and, unlike a
+ * shared name, not one the desk can wave through.
+ *
+ * ABHA is unique across the whole ERP (one column, one index), so it is checked
+ * everywhere, not just in this hospital:
+ *   - on a patient here → the desk is shown that patient;
+ *   - on the same person's record at another hospital (same account holder, or
+ *     the cross-hospital picker provisioning them here) → the number stays on
+ *     that first record and this one is linked to it through the account;
+ *   - on anyone else → refused without naming them, since that patient belongs
+ *     to another hospital.
+ *
+ * ID proofs are checked within this hospital. Two people cannot share an
+ * Aadhaar, PAN, passport, voter ID or licence; an "other" ID (an employee card,
+ * say) can be overridden like a shared name.
+ *
+ * Runs before anything is written, so a refusal leaves no account holder or
+ * half-registered patient behind. Returns whether the ABHA number can be stored
+ * on the new record.
+ */
+async function assertNoIdentityClash(
+  tenantId: string,
+  p: {
+    abhaNumber?: string;
+    idProofType?: IdProofType;
+    idProofNumber?: string;
+    holderId: string | null;
+    provisioning: boolean;
+    allowDuplicate: boolean;
+  },
+): Promise<{ storeAbha: boolean }> {
+  let storeAbha = !!p.abhaNumber;
+
+  if (p.abhaNumber) {
+    const rows = await prisma.$queryRaw<IdentityMatchRow[]>`
+      SELECT id, tenant_id, is_active, user_id, mrn, first_name, last_name, date_of_birth, gender, phone
+      FROM patients
+      WHERE regexp_replace(coalesce(abha_number, ''), '[^0-9]', '', 'g') = ${abhaDigits(p.abhaNumber)}
+      ORDER BY created_at
+      LIMIT 5
+    `;
+    const here = rows.find((r) => r.tenant_id === tenantId && r.is_active);
+    if (here && !p.provisioning) {
+      throw duplicatePatientError(
+        `ABHA number ${p.abhaNumber} is already on ${rowName(here)}'s record (${here.mrn}) at this hospital.`,
+        here,
+        'abha',
+        false,
+      );
+    }
+    const holder = rows[0];
+    if (holder) {
+      const samePerson = p.provisioning || (!!p.holderId && holder.user_id === p.holderId);
+      if (!samePerson) {
+        throw AppError.conflict(
+          'This ABHA number is already linked to a different patient on TRMS. Check the number, or leave it blank and add it later.',
+          'ABHA_IN_USE',
+          { field: 'abhaNumber' },
+        );
+      }
+      storeAbha = false;
+    }
+  }
+
+  if (p.idProofNumber && !p.provisioning) {
+    const [match] = await prisma.$queryRaw<IdentityMatchRow[]>`
+      SELECT id, tenant_id, is_active, user_id, mrn, first_name, last_name, date_of_birth, gender, phone
+      FROM patients
+      WHERE tenant_id = ${tenantId}
+        AND is_active = true
+        AND upper(regexp_replace(coalesce(id_proof_number, ''), '[[:space:]./-]', '', 'g')) = ${p.idProofNumber}
+        AND (${p.idProofType ?? null}::text IS NULL OR id_proof_type IS NULL OR id_proof_type = ${p.idProofType ?? null})
+      ORDER BY created_at
+      LIMIT 1
+    `;
+    if (match) {
+      const canRegisterAnyway = !p.idProofType || p.idProofType === 'other';
+      if (!(canRegisterAnyway && p.allowDuplicate)) {
+        const label = p.idProofType ? ID_PROOF_LABELS[p.idProofType] : 'ID';
+        throw duplicatePatientError(
+          `${label} ${maskIdNumber(p.idProofNumber)} is already on ${rowName(match)}'s record (${match.mrn}) at this hospital.`,
+          match,
+          'id_proof',
+          canRegisterAnyway,
+        );
+      }
+    }
+  }
+
+  return { storeAbha };
+}
+
+/** Insurer and TPA must be this hospital's, and the insurer still in use. */
+async function assertInsuranceUsable(
+  tenantId: string,
+  insurance: NonNullable<CreatePatientInput['insurance']>,
+) {
+  const insurer = await prisma.insurer.findFirst({
+    where: { id: insurance.insurerId, tenantId, isActive: true },
+    select: { id: true },
+  });
+  if (!insurer) {
+    throw new AppError("Choose an insurance company from this hospital's list", 400, 'INVALID_FIELD', {
+      field: 'insurance.insurerId',
+    });
+  }
+  if (insurance.tpaId) {
+    const tpa = await prisma.tpaProvider.findFirst({
+      where: { id: insurance.tpaId, tenantId },
+      select: { id: true },
+    });
+    if (!tpa) {
+      throw new AppError("Choose a TPA from this hospital's list", 400, 'INVALID_FIELD', {
+        field: 'insurance.tpaId',
+      });
+    }
+  }
+}
+
+export const REGISTRATION_CONSENT_TITLE = 'Consent to treatment and to keeping health records';
+
+/** Who agreed, as it reads on the consent record. */
+function consentDescription(consent: NonNullable<CreatePatientInput['consent']>): string {
+  return consent.givenBy === 'guardian'
+    ? `Given at registration by guardian ${consent.guardianName}`
+    : 'Given at registration by the patient';
+}
+
+/** The audit trail's copy of a registration. ID numbers are masked. */
+function registrationAuditValues(
+  patient: { mrn: string; firstName: string; lastName: string | null; gender: string | null; dateOfBirth: Date | null; phone: string | null; email: string | null; idProofType: string | null; idProofNumber: string | null; abhaNumber: string | null },
+  data: CreatePatientInput,
+) {
+  return {
+    mrn: patient.mrn,
+    firstName: patient.firstName,
+    lastName: patient.lastName,
+    gender: patient.gender,
+    dateOfBirth: patient.dateOfBirth,
+    phone: patient.phone,
+    email: patient.email,
+    idProofType: patient.idProofType,
+    idProofNumber: maskIdNumber(patient.idProofNumber),
+    abhaNumber: maskIdNumber(patient.abhaNumber),
+    consent: data.consent ? consentDescription(data.consent) : null,
+    // Gap 031: staff were shown a possible duplicate and chose a new record.
+    possibleDuplicateApproved: !!data.allowDuplicate,
+    insurance: data.insurance
+      ? { insurerId: data.insurance.insurerId, tpaId: data.insurance.tpaId ?? null, policyNumber: data.insurance.policyNumber }
+      : null,
+  };
+}
+
+export interface CreatePatientOptions {
+  /**
+   * The cross-hospital picker is bringing an existing person into this
+   * hospital. It has done its own matching, and their ABHA stays on the record
+   * it came from.
+   */
+  provisioning?: boolean;
+}
+
+export async function create(tenantId: string, data: CreatePatientInput, opts: CreatePatientOptions = {}) {
   assertDobNotFuture(data.dateOfBirth);
+
+  // Identity numbers in the one form they are stored and compared in.
+  const abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : undefined;
+  const idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : undefined;
+  const idProofType = idProofNumber ? data.idProofType : undefined;
+
+  // Everything that can refuse the registration runs before anything is
+  // written — including the account holder the phone number would create.
+  const { storeAbha } = await assertNoIdentityClash(tenantId, {
+    abhaNumber,
+    idProofType,
+    idProofNumber,
+    holderId: data.userId ?? (await findAccountHolderByPhone(data.phone)),
+    provisioning: !!opts.provisioning,
+    allowDuplicate: !!data.allowDuplicate,
+  });
+  if (data.insurance) await assertInsuranceUsable(tenantId, data.insurance);
   // Phone-driven account holder: resolve or auto-create unless the caller has
   // already pinned an explicit account (e.g. portal family-profile creation).
   if (!data.userId && data.phone) {
@@ -309,7 +575,7 @@ export async function create(tenantId: string, data: CreatePatientInput) {
   let mrn = await resolveExistingGlobalMrn({
     userId: data.userId,
     phone: data.phone,
-    abhaNumber: (data as any).abhaNumber,
+    abhaNumber,
   });
   // Guard the per-tenant unique index: a LEGACY per-tenant MRN could already
   // belong to a different patient in THIS hospital — if so, mint a fresh global
@@ -395,25 +661,29 @@ export async function create(tenantId: string, data: CreatePatientInput) {
       `;
       const twin = candidates.find((r) => isSamePerson(r, data));
       if (twin) {
-        // The matched record travels with the error: front desk is shown it and
-        // picks — use this patient, or register anyway — instead of reading an
-        // MRN out of a toast and going to search for it.
-        throw AppError.conflict(
+        throw duplicatePatientError(
           `${fullName(data)} is already registered at this hospital as ${twin.mrn}.`,
-          'DUPLICATE_PATIENT',
-          {
-            patient: {
-              id: twin.id,
-              mrn: twin.mrn,
-              firstName: twin.first_name,
-              lastName: twin.last_name,
-              dateOfBirth: twin.date_of_birth,
-              gender: twin.gender,
-              phone: twin.phone,
-            },
-          },
+          twin,
+          'name_dob',
+          true,
         );
       }
+    }
+  }
+
+  // Gap 031: the same person with their name spelt another way. The desk sees
+  // the record and chooses — use it, or register anyway (which the audit log
+  // records). Not when bringing in a patient from another hospital: that
+  // picker has already matched them.
+  if (!data.allowDuplicate && !opts.provisioning) {
+    const lookalike = await findSimilarlyNamedTwin(tenantId, data);
+    if (lookalike) {
+      throw duplicatePatientError(
+        `${rowName(lookalike)} (${lookalike.mrn}) has a similar name and the same date of birth. Check this is not the same patient.`,
+        lookalike,
+        'similar_name',
+        true,
+      );
     }
   }
 
@@ -427,85 +697,100 @@ export async function create(tenantId: string, data: CreatePatientInput) {
   }
 
 
-  if(data.userId){
-    const platformSelf=await prisma.patient.findFirst({
-    where:{
-      userId:data.userId,
-      isSelf  :true,
-      tenant:{slug:'__platform__'}
+  // A person who signed up on the patient portal has a "self" profile on the
+  // platform tenant; registering them here moves that profile in rather than
+  // minting a second one.
+  const platformSelf = data.userId
+    ? await prisma.patient.findFirst({
+        where: { userId: data.userId, isSelf: true, tenant: { slug: '__platform__' } },
+      })
+    : null;
+
+  const details = {
+    firstName: data.firstName,
+    lastName: data.lastName,
+    dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
+    gender: mapGender(data.gender) as any,
+    bloodGroup: data.bloodGroup,
+    phone: data.phone,
+    email: data.email || undefined,
+    addressLine1: data.address,
+    city: data.city,
+    state: data.state,
+    country: data.country,
+    postalCode: data.zipCode,
+    maritalStatus: data.maritalStatus,
+    nationality: data.nationality,
+    occupation: data.occupation,
+    religion: data.religion,
+    preferredLanguage: data.preferredLanguage,
+    referredBy: data.referredBy,
+    notes: data.notes,
+    abhaNumber: storeAbha ? abhaNumber : undefined,
+    idProofType,
+    idProofNumber,
+    isActive: true,
+  };
+
+  // The patient, their consent and their insurance card are one registration:
+  // all saved or none, so a bad policy cannot leave a patient without the
+  // consent the desk just recorded.
+  const patient = await prisma.$transaction(async (tx) => {
+    const row = platformSelf
+      ? await tx.patient.update({ where: { id: platformSelf.id }, data: { tenantId, mrn, ...details } })
+      : await tx.patient.create({
+          data: { mrn, tenantId, userId: data.userId, relationship: relationship as any, isSelf, ...details },
+        });
+
+    if (data.consent) {
+      await tx.patientConsent.create({
+        data: {
+          patientId: row.id,
+          consentType: 'general',
+          title: REGISTRATION_CONSENT_TITLE,
+          description: consentDescription(data.consent),
+          status: 'given',
+          givenAt: new Date(),
+        },
+      });
     }
-  });
 
-  if(platformSelf){
-    return prisma.patient.update({
-    where: { id: platformSelf.id },
-    data: { 
-      tenantId, 
-      mrn, 
-      firstName: data.firstName, 
-      lastName: data.lastName,
-      dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
-      gender: mapGender(data.gender) as any,
-      bloodGroup: data.bloodGroup,
-      phone: data.phone,
-      email: data.email || undefined,
-      addressLine1: data.address,
-      city: data.city,
-      state: data.state,
-      country: data.country,
-      postalCode: data.zipCode,
-      maritalStatus: data.maritalStatus,
-      nationality: data.nationality,
-      occupation: data.occupation,
-      religion: data.religion,
-      preferredLanguage: data.preferredLanguage,
-      referredBy: data.referredBy,
-      notes: data.notes,
-      abhaNumber: data.abhaNumber || undefined,
-      idProofNumber: data.nationalId,
-      isActive: true,
-    },
-  });
-  }
-  }
+    if (data.insurance) {
+      const validTo = new Date(data.insurance.validTo);
+      await tx.insurancePolicy.create({
+        data: {
+          tenantId,
+          patientId: row.id,
+          insurerId: data.insurance.insurerId,
+          tpaId: data.insurance.tpaId,
+          policyNumber: data.insurance.policyNumber,
+          validFrom: new Date(data.insurance.validFrom),
+          validTo,
+          // A card that ran out before today is recorded, but not as cover.
+          status: validTo < istDayStart() ? 'expired' : 'active',
+        },
+      });
+    }
 
-  
-  const patient = await prisma.patient.create({
-    data: {
-      mrn,
-      tenantId,
-      userId: data.userId,
-      relationship: relationship as any,
-      isSelf,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
-      gender: mapGender(data.gender) as any,
-      bloodGroup: data.bloodGroup,
-      phone: data.phone,
-      email: data.email || undefined,
-      addressLine1: data.address,
-      city: data.city,
-      state: data.state,
-      country: data.country,
-      postalCode: data.zipCode,
-      maritalStatus: data.maritalStatus,
-      nationality: data.nationality,
-      occupation: data.occupation,
-      religion: data.religion,
-      preferredLanguage: data.preferredLanguage,
-      referredBy: data.referredBy,
-      notes: data.notes,
-      abhaNumber: data.abhaNumber || undefined,
-      idProofNumber: data.nationalId,
-      isActive: true,
-    },
+    return row;
   });
 
   logger.info(
     { tenantId, patientId: patient.id, mrn, userId: data.userId, relationship },
     'Patient created',
   );
+  // After the commit, never inside it: a failed log line must not undo a
+  // registration (see shared/audit.ts).
+  await writeAudit({
+    tenantId,
+    action: 'create',
+    entityType: 'patient',
+    entityId: patient.id,
+    description: `Patient registered — ${fullName(patient)} (${patient.mrn})${
+      opts.provisioning ? ', from their record at another hospital' : ''
+    }${data.allowDuplicate ? ' — registered after a possible-duplicate warning' : ''}`,
+    newValues: registrationAuditValues(patient, data),
+  });
   return patient;
 }
 
@@ -608,8 +893,48 @@ async function buildPatientSearchOr(tenantId: string, rawSearch: string) {
   } else {
     or.push({ phone: { contains: search } });
   }
-  return or;
+
+  // Gap 031: an ABHA number in any format, the old MRN of a merged duplicate,
+  // and names spelt another way ("Varma" for Verma).
+  const [abhaIds, aliases, similar] = await Promise.all([
+    abhaPatientIds(tenantId, search),
+    oldMrnTargets(tenantId, search),
+    similarNamePatientIds(tenantId, search),
+  ]);
+  const extraIds = [...new Set([...abhaIds, ...aliases.keys(), ...similar.keys()])];
+  if (extraIds.length) or.push({ id: { in: extraIds } });
+
+  return { or, aliases, similar };
 }
+
+/** What a search lookup found beside the literal match. */
+type SearchExtras = Awaited<ReturnType<typeof buildPatientSearchOr>>;
+
+/**
+ * Rows the literal search found always stay in the results; rows found only by
+ * spelling tolerance or an old MRN must match by the ranking rules.
+ */
+function literalIds(ids: string[], extras: SearchExtras): Set<string> {
+  return new Set(ids.filter((id) => !extras.similar.has(id) && !extras.aliases.has(id)));
+}
+
+/** The ranking fields for one row. */
+function rankFields(id: string, extras: SearchExtras) {
+  const oldMrn = extras.aliases.get(id);
+  return { oldMrns: oldMrn ? [oldMrn] : [], nameSimilarity: extras.similar.get(id) };
+}
+
+/** How a result matched, as the desk is shown it. */
+const matchFields = (r: Pick<MatchResult, 'matchedBy' | 'oldMrn'>) => ({
+  matchedBy: r.matchedBy,
+  matchedOldMrn: r.oldMrn ?? null,
+});
+
+/**
+ * With a search term and no chosen sort, the list is ordered best match first.
+ * Ranking needs every match, so it looks at this many and pages through them.
+ */
+const LIST_RANK_WINDOW = 500;
 
 /**
  * Get paginated list of patients for a tenant.
@@ -617,11 +942,12 @@ async function buildPatientSearchOr(tenantId: string, rawSearch: string) {
 export async function findAll(tenantId: string, query: SearchPatientsQuery) {
   const { skip, take, page, limit } = getPaginationParams(query);
 
-  const where: any = { tenantId };
+  // A duplicate merged into another record (gap 031) is not a patient of its
+  // own any more: its MRN finds the record it was merged into instead.
+  const where: any = { tenantId, mergedIntoId: null };
 
-  if (query.search) {
-    where.OR = await buildPatientSearchOr(tenantId, query.search);
-  }
+  const extras = query.search ? await buildPatientSearchOr(tenantId, query.search) : null;
+  if (extras) where.OR = extras.or;
 
   if (query.gender) {
     where.gender = mapGender(query.gender);
@@ -656,6 +982,48 @@ export async function findAll(tenantId: string, query: SearchPatientsQuery) {
     where.createdAt = { ...where.createdAt, lte: istDayEnd(query.toDate) };
   }
 
+  const select = {
+    id: true,
+    mrn: true,
+    firstName: true,
+    lastName: true,
+    dateOfBirth: true,
+    gender: true,
+    bloodGroup: true,
+    phone: true,
+    email: true,
+    city: true,
+    photoUrl: true,
+    isActive: true,
+    createdAt: true,
+  } as const;
+
+  // Searching with no sort chosen: best match first (gap 031).
+  if (extras && query.search && !query.sortBy) {
+    const candidates = await prisma.patient.findMany({
+      where,
+      orderBy: { updatedAt: 'desc' },
+      take: LIST_RANK_WINDOW,
+      select: { id: true, mrn: true, firstName: true, lastName: true, phone: true, email: true, abhaNumber: true, abhaAddress: true },
+    });
+    const ranked = rankMatches(
+      query.search,
+      candidates.map((c) => ({ ...c, ...rankFields(c.id, extras) })),
+      literalIds(candidates.map((c) => c.id), extras),
+    );
+    const pageRows = ranked.slice(skip, skip + take);
+    const ids = pageRows.map((r) => r.id);
+    const [rows, lastVisits] = await Promise.all([
+      prisma.patient.findMany({ where: { id: { in: ids } }, select }),
+      lastVisitByPatient(tenantId, ids),
+    ]);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const patients = pageRows
+      .filter((r) => byId.has(r.id))
+      .map((r) => ({ ...byId.get(r.id)!, lastVisitAt: lastVisits.get(r.id) ?? null, ...matchFields(r) }));
+    return { patients, total: ranked.length, page, limit };
+  }
+
   const orderBy: any = {};
   if (query.sortBy) {
     orderBy[query.sortBy] = query.sortOrder || 'desc';
@@ -663,29 +1031,12 @@ export async function findAll(tenantId: string, query: SearchPatientsQuery) {
     orderBy.createdAt = 'desc';
   }
 
-  const [patients, total] = await Promise.all([
-    prisma.patient.findMany({
-      where,
-      skip,
-      take,
-      orderBy,
-      select: {
-        id: true,
-        mrn: true,
-        firstName: true,
-        lastName: true,
-        dateOfBirth: true,
-        gender: true,
-        bloodGroup: true,
-        phone: true,
-        email: true,
-        city: true,
-        isActive: true,
-        createdAt: true,
-      },
-    }),
+  const [rows, total] = await Promise.all([
+    prisma.patient.findMany({ where, skip, take, orderBy, select }),
     prisma.patient.count({ where }),
   ]);
+  const lastVisits = await lastVisitByPatient(tenantId, rows.map((r) => r.id));
+  const patients = rows.map((r) => ({ ...r, lastVisitAt: lastVisits.get(r.id) ?? null }));
 
   return { patients, total, page, limit };
 }
@@ -773,9 +1124,32 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   if (data.preferredLanguage !== undefined) updateData.preferredLanguage = data.preferredLanguage;
   if (data.referredBy !== undefined) updateData.referredBy = data.referredBy;
   if (data.notes !== undefined) updateData.notes = data.notes;
-  if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber || null;
-  if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId;
+  if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : null;
+  if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : null;
+  if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
+
+  // ABHA is unique across the ERP. Say whose it is when that patient is in this
+  // hospital, rather than letting the database answer "Duplicate value for
+  // abha_number".
+  if (updateData.abhaNumber && abhaDigits(updateData.abhaNumber) !== abhaDigits(existing.abhaNumber ?? '')) {
+    const [holder] = await prisma.$queryRaw<IdentityMatchRow[]>`
+      SELECT id, tenant_id, is_active, user_id, mrn, first_name, last_name, date_of_birth, gender, phone
+      FROM patients
+      WHERE id <> ${id}
+        AND regexp_replace(coalesce(abha_number, ''), '[^0-9]', '', 'g') = ${abhaDigits(updateData.abhaNumber)}
+      LIMIT 1
+    `;
+    if (holder) {
+      throw AppError.conflict(
+        holder.tenant_id === tenantId
+          ? `ABHA number ${updateData.abhaNumber} is already on ${rowName(holder)}'s record (${holder.mrn}).`
+          : 'This ABHA number is already linked to a different patient on TRMS. Check the number.',
+        'ABHA_IN_USE',
+        { field: 'abhaNumber' },
+      );
+    }
+  }
 
   const patient = await prisma.patient.update({
     where: { id },
@@ -783,11 +1157,48 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   });
 
   logger.info({ tenantId, patientId: id }, 'Patient updated');
+
+  // Only what actually changed, ID numbers masked.
+  const masked = new Set(['idProofNumber', 'abhaNumber']);
+  const show = (key: string, value: unknown) =>
+    masked.has(key) ? maskIdNumber(value as string | null) : value instanceof Date ? value.toISOString() : value ?? null;
+  const oldValues: Record<string, unknown> = {};
+  const newValues: Record<string, unknown> = {};
+  for (const key of Object.keys(updateData)) {
+    const before = show(key, (existing as Record<string, unknown>)[key]);
+    const after = show(key, (patient as Record<string, unknown>)[key]);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      oldValues[key] = before;
+      newValues[key] = after;
+    }
+  }
+  if (Object.keys(newValues).length) {
+    const who = `${fullName(patient)} (${patient.mrn})`;
+    const what =
+      newValues.isActive === false ? 'Patient deactivated'
+      : newValues.isActive === true ? 'Patient reactivated'
+      : 'Patient details updated';
+    await writeAudit({
+      tenantId,
+      action: 'update',
+      entityType: 'patient',
+      entityId: id,
+      description: `${what} — ${who}`,
+      oldValues,
+      newValues,
+    });
+  }
   return patient;
 }
 
+/** How many matches the quick search ranks, and how many it returns. */
+const QUICK_SEARCH_WINDOW = 200;
+const QUICK_SEARCH_RESULTS = 20;
+
 /**
- * Quick search for patients by name, MRN, or phone.
+ * Quick search (gap 031): MRN, old MRN, phone and ABHA exactly; names with
+ * spelling tolerance. Best match first, each with its photo, last visit and
+ * what it matched on, so the desk can pick the right person.
  */
 export async function search(tenantId: string, query: SearchPatientsQuery) {
   const searchTerm = query.search?.trim();
@@ -795,12 +1206,9 @@ export async function search(tenantId: string, query: SearchPatientsQuery) {
     return [];
   }
 
-  const patients = await prisma.patient.findMany({
-    where: {
-      tenantId,
-      isActive: true,
-      OR: await buildPatientSearchOr(tenantId, searchTerm),
-    },
+  const extras = await buildPatientSearchOr(tenantId, searchTerm);
+  const rows = await prisma.patient.findMany({
+    where: { tenantId, isActive: true, OR: extras.or },
     select: {
       id: true,
       mrn: true,
@@ -810,12 +1218,34 @@ export async function search(tenantId: string, query: SearchPatientsQuery) {
       gender: true,
       phone: true,
       email: true,
+      photoUrl: true,
+      abhaNumber: true,
+      abhaAddress: true,
     },
-    take: 20,
-    orderBy: { firstName: 'asc' },
+    take: QUICK_SEARCH_WINDOW,
+    orderBy: { updatedAt: 'desc' },
   });
 
-  return patients;
+  const lastVisits = await lastVisitByPatient(tenantId, rows.map((r) => r.id));
+  const ranked = rankMatches(
+    searchTerm,
+    rows.map((r) => ({ ...r, ...rankFields(r.id, extras), lastVisitAt: lastVisits.get(r.id) ?? null })),
+    literalIds(rows.map((r) => r.id), extras),
+  );
+
+  return ranked.slice(0, QUICK_SEARCH_RESULTS).map((r) => ({
+    id: r.id,
+    mrn: r.mrn,
+    firstName: r.firstName,
+    lastName: r.lastName,
+    dateOfBirth: r.dateOfBirth,
+    gender: r.gender,
+    phone: r.phone,
+    email: r.email,
+    photoUrl: r.photoUrl,
+    lastVisitAt: r.lastVisitAt,
+    ...matchFields(r),
+  }));
 }
 
 /**
@@ -981,16 +1411,52 @@ export async function globalPatientSearch(tenantId: string, rawSearch: string) {
     if (idRows.length) or.push({ id: { in: idRows.map((r) => r.id) } });
   }
 
-  const rows = await prisma.patient.findMany({
+  // Gap 031. An ABHA number is one person's anywhere, so it is matched in
+  // every hospital, in any format. Spelling tolerance and old MRNs stay inside
+  // this hospital: a name that merely sounds alike is not a reason to show
+  // another hospital's patient.
+  const [abhaIds, aliases, similar] = await Promise.all([
+    abhaPatientIds(null, q),
+    oldMrnTargets(tenantId, q),
+    similarNamePatientIds(tenantId, q),
+  ]);
+  const extraIds = [...new Set([...abhaIds, ...aliases.keys(), ...similar.keys()])];
+  if (extraIds.length) or.push({ id: { in: extraIds } });
+
+  const found = await prisma.patient.findMany({
     where: { isActive: true, OR: or },
     orderBy: { updatedAt: 'desc' },
     take: 80,
     select: {
       id: true, tenantId: true, userId: true, mrn: true, firstName: true, lastName: true,
-      dateOfBirth: true, gender: true, phone: true, abhaNumber: true,
+      dateOfBirth: true, gender: true, phone: true, abhaNumber: true, abhaAddress: true, photoUrl: true,
       tenant: { select: { name: true } },
     },
   });
+
+  // Best match first; this hospital's own record ahead of another's.
+  const match = new Map<string, MatchResult>();
+  for (const r of found) {
+    const oldMrn = aliases.get(r.id);
+    const strict = !similar.has(r.id) && !aliases.has(r.id);
+    const m = scoreMatch(
+      q,
+      { ...r, oldMrns: oldMrn ? [oldMrn] : [], nameSimilarity: similar.get(r.id) },
+      strict,
+    );
+    if (m) match.set(r.id, m);
+  }
+  const rows = found
+    .filter((r) => match.has(r.id))
+    .map((r, order) => ({ r, order, m: match.get(r.id)! }))
+    .sort(
+      (a, b) =>
+        a.m.tier - b.m.tier ||
+        b.m.score - a.m.score ||
+        Number(b.r.tenantId === tenantId) - Number(a.r.tenantId === tenantId) ||
+        a.order - b.order,
+    )
+    .map((x) => x.r);
 
   // One entry per PERSON.
   //
@@ -1018,8 +1484,9 @@ export async function globalPatientSearch(tenantId: string, rawSearch: string) {
   // record the desk has been using is the one it gets (and whose visit history
   // drives the "First visit" badge).
   const localByPerson = new Map<string, { id: string; mrn: string }>();
-  for (const r of rows) {
-    if (r.tenantId !== tenantId) continue;
+  // `found` is still in most-recently-updated order; `rows` is in match order.
+  for (const r of found) {
+    if (r.tenantId !== tenantId || !match.has(r.id)) continue;
     const k = personKey(r);
     if (!localByPerson.has(k)) localByPerson.set(k, { id: r.id, mrn: r.mrn });
   }
@@ -1043,9 +1510,19 @@ export async function globalPatientSearch(tenantId: string, rawSearch: string) {
       phone: r.phone,
       mrn: local ? local.mrn : r.mrn,
       hospital: r.tenant?.name ?? 'Hospital',
+      photoUrl: r.photoUrl,
+      ...matchFields(match.get(r.id)!),
     });
     if (out.length >= 25) break;
   }
+
+  // When each was last seen here — only this hospital's visits, and only for
+  // patients registered here.
+  const lastVisits = await lastVisitByPatient(
+    tenantId,
+    out.map((o) => o.localPatientId).filter((id): id is string => !!id),
+  );
+  for (const o of out) o.lastVisitAt = o.localPatientId ? (lastVisits.get(o.localPatientId) ?? null) : null;
   return out;
 }
 
@@ -1064,7 +1541,7 @@ export async function provisionLocalPatient(tenantId: string, sourcePatientId: s
       dateOfBirth: true, gender: true, bloodGroup: true, phone: true, email: true,
       addressLine1: true, city: true, state: true, country: true, postalCode: true,
       maritalStatus: true, nationality: true, occupation: true,
-      abhaNumber: true, idProofNumber: true,
+      abhaNumber: true, idProofType: true, idProofNumber: true,
     },
   });
   if (!src) throw AppError.notFound('Source patient not found');
@@ -1123,10 +1600,11 @@ export async function provisionLocalPatient(tenantId: string, sourcePatientId: s
     nationality: src.nationality ?? undefined,
     occupation: src.occupation ?? undefined,
     abhaNumber: src.abhaNumber ?? undefined,
+    idProofType: (src.idProofType as IdProofType | null) ?? undefined,
     nationalId: src.idProofNumber ?? undefined,
     // This path did its own dedup above; keep its behaviour unchanged.
     allowDuplicate: true,
-  } as CreatePatientInput);
+  } as CreatePatientInput, { provisioning: true });
 }
 
 /**
