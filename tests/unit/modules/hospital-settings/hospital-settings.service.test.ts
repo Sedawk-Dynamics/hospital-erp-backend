@@ -21,6 +21,9 @@ function noHistory() {
   (prisma.admission.findMany as any).mockResolvedValue([]);
   (prisma.admission.count as any).mockResolvedValue(0);
   (prisma.billItem.findFirst as any).mockResolvedValue(null);
+  (prisma.appointment.findFirst as any).mockResolvedValue(null);
+  (prisma.visit.findFirst as any).mockResolvedValue(null);
+  (prisma.admission.findFirst as any).mockResolvedValue(null);
   (prisma.tenant.findFirst as any).mockResolvedValue({
     themeConfig: { registrationFee: { enabled: true, amount: 200 } },
   });
@@ -192,6 +195,77 @@ describe('getPatientVisitStatus', () => {
   it('refuses a patient from another hospital', async () => {
     (prisma.patient.findFirst as any).mockResolvedValue(null);
     await expect(getPatientVisitStatus(TENANT, PATIENT)).rejects.toThrow('Patient not found');
+  });
+
+  // Item 028: the front desk header. A patient booked for today would otherwise
+  // always read "last visit: today".
+  describe('the visit before today', () => {
+    it('is empty for a patient with no history', async () => {
+      const s = await getPatientVisitStatus(TENANT, PATIENT);
+      expect(s.previousVisitAt).toBe(null);
+      expect(s.previousVisitKind).toBe(null);
+      expect(s.previousVisitDoctor).toBe(null);
+    });
+
+    it('only looks before the start of today, in this hospital', async () => {
+      await getPatientVisitStatus(TENANT, PATIENT);
+      for (const [model, field] of [
+        ['appointment', 'appointmentDate'],
+        ['visit', 'visitDate'],
+        ['admission', 'admissionDate'],
+      ] as const) {
+        const where = ((prisma as any)[model].findFirst as any).mock.calls[0][0].where;
+        expect(where).toMatchObject({ tenantId: TENANT, patientId: PATIENT });
+        expect(where[field].lt).toBeInstanceOf(Date);
+        expect(where[field].lt.getTime()).toBeLessThanOrEqual(Date.now());
+      }
+    });
+
+    // appointment_date is a DATE column. Prisma keeps only the UTC day of a
+    // Date, so IST midnight (18:30 UTC the day before) would drop yesterday.
+    it('compares the appointment date column with today’s IST calendar date', async () => {
+      await getPatientVisitStatus(TENANT, PATIENT);
+      const lt: Date = (prisma.appointment.findFirst as any).mock.calls[0][0].where.appointmentDate.lt;
+      const istToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      expect(lt.toISOString()).toBe(`${istToday}T00:00:00.000Z`);
+    });
+
+    it('leaves cancelled and missed appointments out', async () => {
+      await getPatientVisitStatus(TENANT, PATIENT);
+      const where = (prisma.appointment.findFirst as any).mock.calls[0][0].where;
+      expect(where.status).toEqual({ notIn: ['cancelled', 'no_show'] });
+    });
+
+    it('takes the latest of an appointment, a visit and a stay, with the doctor', async () => {
+      (prisma.appointment.findFirst as any).mockResolvedValue({
+        appointmentDate: new Date('2026-11-02'),
+        doctor: { user: { firstName: 'Anil', lastName: 'Rao' } },
+      });
+      (prisma.visit.findFirst as any).mockResolvedValue({
+        visitDate: new Date('2026-11-20T05:00:00Z'),
+        doctor: { user: { firstName: 'Meera', lastName: 'Iyer' } },
+      });
+      (prisma.admission.findFirst as any).mockResolvedValue({
+        admissionDate: new Date('2026-06-01'),
+        doctor: null,
+      });
+
+      const s = await getPatientVisitStatus(TENANT, PATIENT);
+
+      expect(s.previousVisitAt).toBe('2026-11-20T05:00:00.000Z');
+      expect(s.previousVisitKind).toBe('visit');
+      expect(s.previousVisitDoctor).toBe('Dr. Meera Iyer');
+    });
+
+    it('still reports a visit when no doctor is on it', async () => {
+      (prisma.admission.findFirst as any).mockResolvedValue({
+        admissionDate: new Date('2026-06-01'),
+        doctor: null,
+      });
+      const s = await getPatientVisitStatus(TENANT, PATIENT);
+      expect(s.previousVisitKind).toBe('admission');
+      expect(s.previousVisitDoctor).toBe(null);
+    });
   });
 });
 
