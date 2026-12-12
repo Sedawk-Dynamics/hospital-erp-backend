@@ -95,7 +95,7 @@ export async function selectedSnomed(
 
     for(const row of sortedRows){
       const advice=(row.mapAdvice ?? "").toUpperCase();
-      if (advice.includes("MAPPING NOT POSSIBLE") || !row.mapTarget) break;
+      if (advice.includes("CANNOT BE CLASSIFIED") || !row.mapTarget) break;
       if(ruleSatisfied(row.mapRule,ctx)){
         icdCodes.push(row.mapTarget);
         break;
