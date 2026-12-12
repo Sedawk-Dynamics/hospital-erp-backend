@@ -1,4 +1,4 @@
-import { AppError } from '@/shared/appError';
+import { AppError } from '../../shared/appError';
 import { prisma } from '../../config/database';
 
 export const patientDetails=async(patientId:string,tenantId:string)=>{

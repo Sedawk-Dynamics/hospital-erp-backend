@@ -1,7 +1,7 @@
-import { AuthenticatedRequest } from "@/shared/types";
+import { AuthenticatedRequest } from "../../shared/types";
 import { NextFunction, Response } from "express";
 import * as fhirService from './fhir.service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../shared/apiResponse";
 
 export const patientDetails=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
