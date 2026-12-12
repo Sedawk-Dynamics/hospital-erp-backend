@@ -9,6 +9,6 @@ export const searchSnomedSchema = z.object({
 
 export const mapSnomedSchema = z.object({
   params: z.object({
-    conceptId: z.string().regex(/^\d{6,32}$/, 'Invalid SNOMED concept ID'),
+    conceptId: z.string().regex(/^\d+$/, 'conceptId must be a numeric SNOMED id'),
   }),
 });

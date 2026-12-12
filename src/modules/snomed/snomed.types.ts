@@ -10,7 +10,7 @@ export interface SnomedMapCandidate {
 }
 
 export interface SnomedMapResult {
-  snomedCode: string;
+  conceptId: string;
   status: 'resolved' | 'needs_detail' | 'unmapped';
   icdCodes: string[];                 
   candidates?: SnomedMapCandidate[];  

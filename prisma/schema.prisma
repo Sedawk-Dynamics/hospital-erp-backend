@@ -1744,49 +1744,6 @@ model IcdCode {
   @@map("icd_codes")
 }
 
-model SnomedDescription {
-  id                 String   @id @default(uuid())
-  descriptionId      String   @unique @map("description_id") @db.VarChar(32)
-  conceptId          String   @map("concept_id") @db.VarChar(32)
-  term               String   @db.VarChar(500)
-  typeId             String?  @map("type_id") @db.VarChar(32)
-  languageCode       String?  @map("language_code") @db.VarChar(10)
-  caseSignificanceId String?  @map("case_significance_id") @db.VarChar(32)
-  moduleId           String?  @map("module_id") @db.VarChar(32)
-  effectiveTime      String?  @map("effective_time") @db.VarChar(20)
-  active             Boolean  @default(true)
-  searchTokens       String?  @map("search_tokens")
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
-
-  @@index([conceptId])
-  @@index([active])
-  @@map("snomed_descriptions")
-}
-
-model SnomedIcdMap {
-  id                    String   @id @default(uuid())
-  refsetMemberId        String?  @unique @map("refset_member_id") @db.VarChar(64)
-  refsetId              String?  @map("refset_id") @db.VarChar(32)
-  referencedComponentId String   @map("referenced_component_id") @db.VarChar(32)
-  mapGroup              Int      @default(1) @map("map_group")
-  mapPriority           Int      @default(1) @map("map_priority")
-  mapRule               String?  @map("map_rule")
-  mapAdvice             String?  @map("map_advice")
-  mapTarget             String?  @map("map_target") @db.VarChar(20)
-  correlationId         String?  @map("correlation_id") @db.VarChar(32)
-  mapCategoryId         String?  @map("map_category_id") @db.VarChar(32)
-  moduleId              String?  @map("module_id") @db.VarChar(32)
-  effectiveTime         String?  @map("effective_time") @db.VarChar(20)
-  active                Boolean  @default(true)
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at")
-
-  @@index([referencedComponentId])
-  @@index([mapTarget])
-  @@index([active])
-  @@map("snomed_icd_maps")
-}
 
 // ============================================================
 // 2. AUTH / USERS
@@ -9767,16 +9724,61 @@ model LoincMaster {
   @@map("loinc_master")
 }
 
+model SnomedConcept{
+  id                          String @id @default(uuid()) 
+  conceptId                    BigInt @unique @map("concept_id")
+  effectiveTime               String @map("effective_time") @db.Char(8)
+  active                      Int    @db.SmallInt
+  moduleId                    BigInt @map("module_id") 
+  definitionStatusId          BigInt @map("definition_status_id")
+
+  descriptions                SnomedDescription[]
+  icdMappings                 SnomedICDMapping[]
+
+  @@index([active])
+  @@map("snomed_concept")
+}
 
 
+model SnomedDescription{
+  id                            String @id @default(uuid())
+  descriptionId                 BigInt @unique @map("description_id")
+  effectiveTime                 String @map("effective_time") @db.Char(8)
+  active                        Int    @db.SmallInt
+  moduleId                      BigInt @map("module_id")
+  conceptId                     BigInt @map("concept_id")
+  languageCode                  String @map("language_code") @db.VarChar(8)
+  typeId                        BigInt @map("type_id")
+  term                          String @db.Text
+  caseSignificanceId            BigInt @map("case_significance_id")
 
+  concept                       SnomedConcept @relation(fields:[conceptId],references:[conceptId],onDelete:Cascade)
 
+  @@index([conceptId])
+  @@index([typeId,active])
+  @@index([term])
+  @@map("snomed_description")
+}
 
+model SnomedICDMapping{
+  id                           String @id @default(uuid())
+  effectiveTime                String @map("effective_time") @db.Char(8)
+  active                       Int    @db.SmallInt
+  moduleId                     BigInt @map("module_id")
+  refsetId                     BigInt @map("refset_id")
+  referenceComponentId         BigInt @map("reference_component_id")
+  mapGroup                     Int    @map("map_group") @db.SmallInt
+  mapPriority                  Int    @map("map_priority") @db.SmallInt
+  mapRule                      String?  @map("map_rule") @db.Text
+  mapAdvice                    String?  @map("map_advice") @db.Text
+  mapTarget                    String?  @map("map_target") @db.VarChar(32)
+  correlationId                BigInt @map("correlation_id")
+  mapCategoryId                BigInt @map("map_category_id")
 
+  concept                       SnomedConcept @relation(fields:[referenceComponentId],references:[conceptId],onDelete:Cascade)
 
-
-
-
-
-
+  @@index([referenceComponentId,active]) 
+  @@index([mapTarget])
+  @@map("snomed_icd_mapping")
+}
 
