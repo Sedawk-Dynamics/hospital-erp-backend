@@ -4,7 +4,7 @@ import readline from 'readline';
 import fs from 'fs';
 import path from 'path';
 
-const FILE=path.resolve(__dirname,'../../data/snomed/snomed_icd_map.txt')
+const FILE=process.env.SNOMED_ICD_DATA || path.resolve(__dirname,'../../data/snomed/snomed_icd_map.txt')
 const BATCH_SIZE=4000;
 
 async function main(filePath:string){

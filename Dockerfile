@@ -34,6 +34,7 @@ COPY scripts ./scripts
 COPY src ./src
 # LOINC master CSV — read by the loinc-master seed (LOINC_CSV_PATH).
 COPY data ./data
+RUN apk add --no-cache unzip && cd data/snomed && unzip -o '*.zip' && rm -f *.zip
 RUN mkdir -p /app/uploads
 VOLUME ["/app/uploads"]
 EXPOSE 4000

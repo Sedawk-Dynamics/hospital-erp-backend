@@ -4,7 +4,7 @@ import readline from 'readline';
 import fs from 'fs';
 import path from 'path';
 
-const FILE=path.resolve(__dirname,'../../data/snomed/snomed_description.txt')
+const FILE=process.env.SNOMED_DESCRIPTION_DATA || path.resolve(__dirname,'../../data/snomed/snomed_description.txt')
 const BATCH_SIZE=10000;
 
 async function main(filePath:string){
