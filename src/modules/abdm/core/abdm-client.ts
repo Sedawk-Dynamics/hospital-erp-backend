@@ -1,0 +1,36 @@
+import axios, { AxiosRequestConfig } from 'axios';
+import { randomUUID } from 'crypto';
+import { abdmConfig } from './config';
+import { getToken } from './gateway-token';
+import { toAbdmError } from './errors';
+
+
+const client = axios.create({
+    baseURL: abdmConfig.abhaUrl,            // https://abhasbx.abdm.gov.in
+    headers: { 'Content-Type': 'application/json' },
+});
+
+// attach gateway token + mandatory headers on EVERY call
+client.interceptors.request.use(async (cfg) => {
+    const token = await getToken();
+    cfg.headers['Authorization'] = `Bearer ${token}`;
+    cfg.headers['REQUEST-ID'] = randomUUID();
+    cfg.headers['TIMESTAMP'] = new Date().toISOString(); // UTC ISO + Z
+    return cfg;
+});
+
+export const abdmRequest = async (cfg: AxiosRequestConfig & { userToken?: string }) => {
+    const { userToken, ...rest } = cfg;
+    try {
+        const res = await client.request({
+            ...rest,
+            headers: userToken ? { 'X-token': `Bearer ${userToken}` } : {},
+        })
+        return res.data;
+    } catch (error) {
+        const e = toAbdmError(error);
+        throw e;
+    }
+
+}
+
