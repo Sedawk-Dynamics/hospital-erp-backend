@@ -14,23 +14,28 @@ const client = axios.create({
 client.interceptors.request.use(async (cfg) => {
     const token = await getToken();
     cfg.headers['Authorization'] = `Bearer ${token}`;
-    cfg.headers['REQUEST-ID'] = randomUUID();
+    cfg.headers['REQUEST-ID'] = cfg.headers['REQUEST-ID'] ?? randomUUID(); // keep a caller-supplied id so it can be stored/matched
     cfg.headers['TIMESTAMP'] = new Date().toISOString(); // UTC ISO + Z
     return cfg;
 });
 
 export const abdmRequest = async (cfg: AxiosRequestConfig & { userToken?: string }) => {
-    const { userToken, ...rest } = cfg;
+    const { userToken, headers, ...rest } = cfg;
     try {
         const res = await client.request({
             ...rest,
-            headers: userToken ? { 'X-token': `Bearer ${userToken}` } : {},
+            headers: {
+                ...headers,                                               // per-call headers, e.g. X-CM-ID
+                ...(userToken ? { 'X-token': `Bearer ${userToken}` } : {}),
+            },
         })
         return res.data;
     } catch (error) {
         const e = toAbdmError(error);
         throw e;
     }
-
 }
+
+
+
 

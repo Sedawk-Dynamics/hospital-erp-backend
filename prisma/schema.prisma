@@ -1774,6 +1774,7 @@ model User {
 
   tenant                         Tenant                       @relation(fields: [tenantId], references: [id])
   patients                       Patient[]
+  abdmConsentRequests            AbdmConsentRequest[]
   doctorProfile                  DoctorProfile?
   staffProfile                   StaffProfile?
   userRoles                      UserRole[]                   @relation("UserRoleUser")
@@ -2316,6 +2317,7 @@ model Patient {
   consents                  PatientConsent[]
   privacySettings           PatientPrivacySetting?
   abhaSyncLogs              AbhaSyncLog[]
+  abdmConsentRequests       AbdmConsentRequest[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -9781,4 +9783,79 @@ model SnomedICDMapping{
   @@index([mapTarget])
   @@map("snomed_icd_mapping")
 }
+
+enum AbdmConsentStatus {
+  REQUESTED
+  GRANTED
+  DENIED
+  EXPIRED
+  REVOKED
+}
+
+model AbdmConsentRequest {
+  id               String            @id @default(uuid())
+  patientId        String            @map("patient_id")
+  requestedBy      String            @map("requested_by")        // staff user id
+  requestId        String            @unique @map("request_id")
+  consentRequestId String?           @unique @map("consent_request_id")
+  hiuId            String            @map("hiu_id")
+  status           AbdmConsentStatus @default(REQUESTED)
+  artefactIds      String[]          @map("artefact_ids")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  patient     Patient @relation(fields: [patientId], references: [id])
+  requestedByUser User @relation(fields: [requestedBy], references: [id])
+
+  @@map("abdm_consent_requests")
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 

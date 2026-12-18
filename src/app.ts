@@ -20,6 +20,7 @@ import { serverTiming, slowRequestLogger } from './middleware/slowRequestLogger'
 import { errorHandler } from './middleware/errorHandler';
 import { globalIpLimiter } from './middleware/rateLimiter';
 import { apiRouter } from './modules/router';
+import { callBackRoutes } from './modules/abdm/callbacks/routes';
 import { formatDateTimeIST } from './shared/date.utils';
 
 const app = express();
@@ -143,6 +144,9 @@ app.use('/api/v1', (req, res, next) => {
 
 // API routes
 app.use('/api/v1', apiRouter);
+
+// ABDM HIU callbacks — public (ABDM/CM calls these), must be exactly /api/v3/hiu/*
+app.use('/api/v3/hiu', callBackRoutes);
 
 // Error handling
 app.use(errorHandler);

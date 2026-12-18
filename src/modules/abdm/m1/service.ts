@@ -2,26 +2,27 @@ import tokens from "razorpay/dist/types/tokens";
 import { abdmRequest } from "../core/abdm-client";
 import { encrypt } from "../core/crypto";
 import { toAbdmError } from "../core/errors";
+import { prisma } from "../../../config/database";
 import { abhaAddressType, sendAadharOtpType, sendMobileOtpType, verifyAadharOtpType, verifyMobileOtpType } from "./validation";
 
 export const sendAadharOtp = async (data: sendAadharOtpType) => {
-    const loginId = await encrypt(data.aadhaar);
-    try {
-        const res =await abdmRequest({
-            method: "POST",
-            url: '/abha/api/v3/enrollment/request/otp',
-            data: {
-                txnId: data.txnId ?? "",
-                scope: ['abha-enrol'],
-                loginHint: 'aadhaar',
-                loginId,
-                otpSystem: 'aadhaar',
-            }
-        })
-        return res;
-    } catch (error) {
-        throw toAbdmError(error)
-    }
+  const loginId = await encrypt(data.aadhaar);
+  try {
+    const res = await abdmRequest({
+      method: "POST",
+      url: '/abha/api/v3/enrollment/request/otp',
+      data: {
+        txnId: data.txnId ?? "",
+        scope: ['abha-enrol'],
+        loginHint: 'aadhaar',
+        loginId,
+        otpSystem: 'aadhaar',
+      }
+    })
+    return res;
+  } catch (error) {
+    throw toAbdmError(error)
+  }
 }
 
 export const verifyAadhaarOtp = async (data: verifyAadharOtpType) => {
@@ -41,6 +42,15 @@ export const verifyAadhaarOtp = async (data: verifyAadharOtpType) => {
         consent: { code: "abha-enrollment", version: "1.4" },
       },
     });
+
+    // abdmRequest returns the body; ABHA number is nested under ABHAProfile
+    const abhaNumber = res?.ABHAProfile?.ABHANumber;
+    if (data.patientId && abhaNumber) {
+      await prisma.patient.update({
+        where: { id: data.patientId },
+        data: { abhaNumber },
+      });
+    }
     return res;
   } catch (error) {
     throw toAbdmError(error);
@@ -48,7 +58,7 @@ export const verifyAadhaarOtp = async (data: verifyAadharOtpType) => {
 };
 
 export const sendMobileOtp = async (data: sendMobileOtpType) => {
-  const loginId = await encrypt(data.mobile);  
+  const loginId = await encrypt(data.mobile);
   try {
     const res = await abdmRequest({
       method: "POST",
@@ -89,62 +99,68 @@ export const verifyMobileOtp = async (data: verifyMobileOtpType) => {
   }
 };
 
-export const getAddressSuggestions=async(txnId:string)=>{
-    try {
-        const res=await abdmRequest({
-            method:"GET",
-            url:"abha/api/v3/enrollment/enrol/suggestion",
-            headers:{'TRANSACTION_ID':txnId}
-        })
-        return res;
-    } catch (error) {
-        throw toAbdmError(error)
-    }
+export const getAddressSuggestions = async (txnId: string) => {
+  try {
+    const res = await abdmRequest({
+      method: "GET",
+      url: "abha/api/v3/enrollment/enrol/suggestion",
+      headers: { 'TRANSACTION_ID': txnId }
+    })
+    return res;
+  } catch (error) {
+    throw toAbdmError(error)
+  }
 }
 
-export const createAbhaAddress=async(data:abhaAddressType)=>{
-
-    try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:"abha/api/v3/enrollment/enrol/abha-address",
-            data:{
-                txnId:data.txnId ?? "",
-                abhaAddress:data.abhaAddress,
-                preferred:1
-            }
-        })
-        return res;
-    } catch (error) {
-        throw toAbdmError(error)
+export const createAbhaAddress = async (data: abhaAddressType) => {
+  try {
+    const res = await abdmRequest({
+      method: "POST",
+      url: "abha/api/v3/enrollment/enrol/abha-address",
+      data: {
+        txnId: data.txnId ?? "",
+        abhaAddress: data.abhaAddress,
+        preferred: 1
+      }
+    })
+    const abhaAddress = res?.preferredAbhaAddress;
+    if (data.patientId && abhaAddress) {
+      await prisma.patient.update({
+        where: { id: data.patientId },
+        data: { abhaAddress, abhaLinked: true, abhaLinkedAt: new Date() },
+      });
     }
+    return res;
+  } catch (error) {
+    throw toAbdmError(error)
+  }
 }
 
-export const getProfile=async(userToken:string)=>{
-    try {
-        const res=await abdmRequest({
-            method:"GET",
-            url:"abha/api/v3/profile/account",
-            userToken
-        })
-        return res;
-    } catch (error) {
-        throw toAbdmError(error)
-    }
+export const getProfile = async (userToken: string) => {
+  try {
+    const res = await abdmRequest({
+      method: "GET",
+      url: "abha/api/v3/profile/account",
+      userToken
+    })
+    return res;
+  } catch (error) {
+    throw toAbdmError(error)
+  }
 }
 
-export const getAbdmCard=async(userToken:string)=>{
-    try {
-        const res=await abdmRequest({
-            method:"GET",
-            url:"abha/api/v3/profile/account/abha-card",
-            userToken,
-            responseType:"arraybuffer"
-        })
-        return res;
-    } catch (error) {
-        throw toAbdmError(error)
-    }
+export const getAbdmCard = async (userToken: string) => {
+  try {
+    const res = await abdmRequest({
+      method: "GET",
+      url: "abha/api/v3/profile/account/abha-card",
+      userToken,
+      responseType: "arraybuffer"
+    })
+    return res;
+  } catch (error) {
+    throw toAbdmError(error)
+  }
 }
 
 

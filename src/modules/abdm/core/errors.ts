@@ -1,3 +1,5 @@
+import { AppError } from '../../../shared/appError';
+
 export type AbdmError = {
   code: string;          // normalized ABDM code, e.g. "ABDM-1204"
   httpStatus?: number;   // ABDM's HTTP status
@@ -61,34 +63,37 @@ const extractCode = (body: any): string | undefined => {
   return String(rawCode).split(':')[0].trim();
 };
 
-// Turn any axios/ABDM failure into our AbdmError shape.
-export const toAbdmError = (err: any): AbdmError => {
+// Turn any axios/ABDM failure into an AppError the global errorHandler surfaces,
+// carrying ABDM's OWN code + message (never our own words — a code can mean
+// different things across modules) with our guidance kept as a separate hint.
+export const toAbdmError = (err: any): AppError => {
+  // Already normalized upstream — don't rewrap.
+  if (err instanceof AppError) return err;
+
   const httpStatus: number | undefined = err?.response?.status;
   const body = err?.response?.data;
 
   // a failure can carry no body at all — handle that
   if (body === undefined || body === null || body === '') {
-    return {
-      code: 'UNKNOWN',
-      httpStatus,
-      message: err?.message || 'ABDM call failed with no response body',
-    };
+    return new AppError(
+      err?.message || 'ABDM call failed with no response body',
+      httpStatus ?? 502,
+      'ABDM_NO_BODY',
+    );
   }
 
-  const code = extractCode(body) ?? 'UNKNOWN';
+  const code = extractCode(body) ?? 'ABDM_UNKNOWN';
   const known = CODE_MAP[code];
 
-  return {
+  // ABDM's own message is authoritative; our CODE_MAP text is only a hint.
+  const message = body?.error?.message ?? body?.message ?? 'ABDM call failed';
+
+  return new AppError(
+    message,
+    httpStatus ?? 502, // upstream failure → 502, not our own 500
     code,
-    httpStatus,
-    message:
-      known?.message ??
-      body?.error?.message ??
-      body?.message ??
-      'ABDM call failed',
-    hint: known?.hint,
-    raw: body, // ABDM error bodies don't carry secrets; still never log tokens/OTP elsewhere
-  };
+    { hint: known?.hint, raw: body },
+  );
 };
 
 

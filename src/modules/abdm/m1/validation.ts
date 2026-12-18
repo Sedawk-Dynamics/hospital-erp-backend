@@ -10,6 +10,7 @@ export const verifyAadhaarOtpSchema = z.object({
   otp: z.string().regex(/^\d{6}$/, 'OTP must be 6 digits'),
   txnId: z.string().min(1, 'txnId is required'),
   mobile: z.string().regex(/^\d{10}$/, 'Mobile must be 10 digits'), // from registration form
+  patientId: z.string().optional(), // which patient to attach the ABHA number to
 });
 
 export const sendMobileOtpSchema = z.object({
@@ -25,6 +26,7 @@ export const verifyMobileOtpSchema = z.object({
 export const abhaAddressSchema = z.object({
   abhaAddress: z.string().min(1, 'ABHA address is required'),
   txnId: z.string().min(1),
+  patientId: z.string().optional(),
 });
 
 export type sendAadharOtpType=z.infer<typeof sendAadhaarOtpSchema>;
