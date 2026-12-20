@@ -3,6 +3,9 @@ import { abdmRequest } from "../core/abdm-client";
 import { abdmConfig } from "../core/config";
 import { toAbdmError } from "../core/errors";
 import { consentReqRecievedType, consentReqType, generateTokenType, healthInformationTransferType, linkCarecontextType, linkContextNotifyType, linkContextSmsNotifyType, patientCarecontextSchemaType, patientLinkCarecontextOnconfirmType, patientLinkCarecontextType } from "./validation";
+import { randomUUID } from "node:crypto";
+import { prisma } from "../../../config/database";
+import { AppError } from "@/shared/appError";
 
 export const generateToken=async(data:generateTokenType)=>{
     try {
@@ -28,12 +31,16 @@ export const generateToken=async(data:generateTokenType)=>{
 }
 
 export const linkCarecontext=async(data:linkCarecontextType)=>{
+    const requestId=randomUUID();
+    const abhaAddress=data.abhaAddress;
+    const linkToken=data.linkToken;
     try {
         const res=await abdmRequest({
             method:"POST",
             url:`${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/carecontext`,
             headers:{
                 "X-CM-ID":"sbx",
+                "REQUEST-ID":requestId,
                 "X-HIP-ID":data.hipId,
                 "X-LINK-TOKEN":data.linkToken
             },
@@ -43,6 +50,24 @@ export const linkCarecontext=async(data:linkCarecontextType)=>{
                 patient:data.patient,
             }
         })
+
+        if(abhaAddress && linkToken){
+            const patient=await prisma.patient.findFirst({where:{abhaAddress}});
+
+            const token=await prisma.abdmLinkToken.findFirst({where:{linkToken}});
+            await prisma.abdmCareContextLink.create({
+                data:{
+                    requestId,
+                    abhaAddress,
+                    patientId:patient?.id ?? null,
+                    hipId:data.hipId,
+                    linkTokenId:token?.id,
+                    careContexts:data.patient,
+                    status:"REQUESTED",
+                    createdAt:new Date()
+                }
+            })
+        }
         return res;
     } catch (error) {
         throw toAbdmError(error)

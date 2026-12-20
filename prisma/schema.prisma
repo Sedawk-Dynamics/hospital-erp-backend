@@ -2319,6 +2319,8 @@ model Patient {
   abhaSyncLogs              AbhaSyncLog[]
   abdmConsentRequests       AbdmConsentRequest[]
   abdmDataRequests          AbdmDataRequest[]
+  abdmLinkTokens            AbdmLinkToken[]
+  abdmCareContextLinks      AbdmCareContextLink[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -9868,7 +9870,36 @@ model AbdmHealthRecord {
 }
 
 
+model AbdmLinkToken {
+  id           String   @id @default(uuid())
+  abhaAddress  String   @map("abha_address")   // from on-generate-token
+  patientId    String?  @map("patient_id")     // resolve from abhaAddress
+  linkToken    String   @map("link_token")
+  expiry       DateTime?
+  createdAt    DateTime @default(now())
 
+  patient Patient? @relation(fields: [patientId], references: [id])
+  careContextLinks AbdmCareContextLink[]
+  @@map("abdm_link_tokens")
+}
+
+
+model AbdmCareContextLink {
+  id           String   @id @default(uuid())
+  requestId    String   @unique @map("request_id")   // match key (you generate)
+  abhaAddress  String   @map("abha_address")
+  patientId    String?  @map("patient_id")
+  hipId        String   @map("hip_id")
+  linkTokenId  String?  @map("link_token_id")         // FK → AbdmLinkToken
+  careContexts Json     @map("care_contexts")         // the patient[] you sent
+  status       String   @default("REQUESTED")         // REQUESTED → linked/failed
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  patient   Patient?       @relation(fields: [patientId], references: [id])
+  linkToken AbdmLinkToken? @relation(fields: [linkTokenId], references: [id])
+  @@map("abdm_care_context_links")
+}
 
 
 

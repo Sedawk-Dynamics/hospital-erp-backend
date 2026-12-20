@@ -1,4 +1,6 @@
 // M2 (HIP) callbacks. ABDM calls these; log the whole body first, then read it.
+import { AppError } from "@/shared/appError";
+import { prisma } from "../../../../config/database";
 
 type OnGenerateTokenBody = {
   abhaAddress?: string;
@@ -107,8 +109,24 @@ const logAndAck = (tag: string, body: unknown) => {
   return { acknowledged: true };
 };
 
-// on-generate-token: carries the link token for an abhaAddress, OR an error.
 export const onGenerateToken = async (data: OnGenerateTokenBody) => {
+  const linkToken = data.linkToken;
+  const abhaAddress = data.abhaAddress;
+
+  if (linkToken && abhaAddress) {
+    const patient = await prisma.patient.findFirst({ where: { abhaAddress } });
+    const expiry = new Date();
+    expiry.setMonth(expiry.getMonth() + 6);           
+
+    await prisma.abdmLinkToken.create({
+      data: {
+        abhaAddress,
+        patientId: patient?.id ?? null,               
+        linkToken,
+        expiry,
+      },
+    });
+  }
   return logAndAck("m2 on-generate-token", data);
 };
 

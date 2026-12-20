@@ -94,3 +94,5 @@ m1Routes.get(
   requirePermission('patients', 'read'),
   controller.downloadAbhaCard,
 );
+
+
