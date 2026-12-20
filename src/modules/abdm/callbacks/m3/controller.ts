@@ -1,4 +1,4 @@
-import { sendResponse } from "../../../shared/apiResponse";
+import { sendResponse } from "../../../../shared/apiResponse";
 import { Request, Response, NextFunction } from "express";
 import * as service from './service';
 

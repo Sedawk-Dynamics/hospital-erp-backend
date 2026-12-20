@@ -1,0 +1,159 @@
+// M2 (HIP) callbacks. ABDM calls these; log the whole body first, then read it.
+
+type OnGenerateTokenBody = {
+  abhaAddress?: string;
+  linkToken?: string | null;                 // the link token (nullable on failure)
+  error?: { code?: string; message?: string } | null;
+  message?: string;
+  response?: { requestId?: string };         // echoes the generate-token REQUEST-ID
+};
+
+type OnCarecontextBody = {
+  abhaAddress?: string;
+  status?: string;                           // "Successfully Linked care context" | "Failed to link care context" | ...
+  error?: { code?: string; message?: string } | null;
+  message?: string;
+  response?: { requestId?: string };         // echoes the link/carecontext REQUEST-ID
+};
+
+
+type ContextOnNotifyBody = {
+  acknowledgement?: { status?: string };       // SUCCESS | ERRORED
+  error?: { code?: string; message?: string } | null;
+  response?: { requestId?: string };           // echoes the link/context/notify REQUEST-ID
+};
+
+type DiscoverBody = {
+  transactionId?: string;
+  patient?: {
+    id?: string;
+    verifiedIdentifiers?: { type?: string; value?: string }[];
+    unverifiedIdentifiers?: { type?: string; value?: string }[];
+    name?: string;
+    gender?: string;
+    yearOfBirth?: number;
+  };
+};
+
+
+type LinkInitBody = {
+  transactionId?: string;
+  abhaAddress?: string;
+  patient?: {
+    referenceNumber?: string;
+    display?: string;
+    careContexts?: { referenceNumber?: string; display?: string }[];
+    hiType?: string;
+    count?: number;
+  }[];
+  error?: { code?: string; message?: string } | null;
+};
+
+type ConsentHipNotifyBody = {
+  notification?: {
+    status?: string;                 // GRANTED | REVOKED | EXPIRED | DENIED
+    consentId?: string;
+    consentDetail?: {
+      schemaVersion?: string;
+      consentId?: string;
+      createdAt?: string;
+      patient?: { id?: string };
+      careContexts?: { patientReference?: string; careContextReference?: string }[];
+      purpose?: { text?: string; code?: string; refUri?: string | null };
+      hip?: { id?: string; name?: string; type?: string };
+      hiu?: { id?: string; name?: string; type?: string };
+      consentManager?: { id?: string };
+      requester?: { name?: string; identifier?: { value?: string; type?: string; system?: string } };
+      hiTypes?: string[];
+      permission?: {
+        accessMode?: string;
+        dateRange?: { from?: string; to?: string };
+        dataEraseAt?: string;
+        frequency?: { unit?: string; value?: number; repeats?: number };
+      };
+    };
+    signature?: string;
+    grantAcknowledgement?: boolean;
+  };
+  error?: { code?: string; message?: string } | null;
+  response?: { requestId?: string };   // echoes the consent notify REQUEST-ID
+};
+
+type HealthInformationRequestBody = {
+  transactionId?: string;
+  hiRequest?: {
+    consent?: { id?: string };
+    dateRange?: { from?: string; to?: string };
+    dataPushUrl?: string;
+    keyMaterial?: {
+      cryptoAlg?: string;
+      curve?: string;
+      dhPublicKey?: { expiry?: string; parameters?: string; keyValue?: string };
+      nonce?: string;
+    };
+  };
+};
+
+type LinkConfirmBody = {
+  confirmation?: {
+    token?: number;              // the OTP the patient entered
+    linkRefNumber?: string;      // ties back to the init step
+  };
+};
+
+
+const logAndAck = (tag: string, body: unknown) => {
+  console.log(`[ABDM ${tag}]`, JSON.stringify(body));
+  return { acknowledged: true };
+};
+
+// on-generate-token: carries the link token for an abhaAddress, OR an error.
+export const onGenerateToken = async (data: OnGenerateTokenBody) => {
+  return logAndAck("m2 on-generate-token", data);
+};
+
+export const onCarecontext=async(data:OnCarecontextBody)=>{
+    return logAndAck("m2 on-link-carecontext",data)
+}
+
+export const contextOnNotify=async(data:ContextOnNotifyBody)=>{
+    return logAndAck("m2 context-on-notify",data)
+}
+
+export const smsNotify=async(data:ContextOnNotifyBody)=>{
+    return logAndAck("m2 patient-sms-notify",data)
+}
+
+export const discover=async(data:DiscoverBody)=>{
+    return logAndAck("m2 care-context-discover",data)
+}
+
+export const linkInit=async(data:LinkInitBody)=>{
+    return logAndAck("m2 link-care-context-init",data)
+}
+
+export const linkConfirm=async(data:LinkConfirmBody)=>{
+    return logAndAck("m2 link-care-context-confirm",data)
+}
+
+export const consentHipNotify=async(data:ConsentHipNotifyBody)=>{
+    return logAndAck("m2 consent-hip-notify",data)
+}
+
+export const healthInformationRequest=async(data:HealthInformationRequestBody)=>{
+    return logAndAck("m2 health-information-request",data)
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+

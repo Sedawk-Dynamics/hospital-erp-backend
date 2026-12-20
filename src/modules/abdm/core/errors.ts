@@ -50,6 +50,88 @@ const CODE_MAP: Record<string, { message: string; hint: string }> = {
     message: 'Details do not match Aadhaar records',
     hint: 'Verify the demographic details and try again.',
   },
+
+  // ── M2 (HIP) codes ──────────────────────────────────────────────
+  'ABDM-1006': {
+    message: 'Bad request / invalid body',
+    hint: 'Check the request body, scopes, count (1–20) and HIType against the spec.',
+  },
+  'ABDM-1010': {
+    message: 'Validation failed',
+    hint: 'A field failed ABDM validation. Compare the body field-by-field with the spec.',
+  },
+  'ABDM-1013': {
+    message: 'Invalid ABHA Number',
+    hint: 'Send the 14-digit ABHA number (no hyphens) that matches this patient.',
+  },
+  'ABDM-1026': {
+    message: 'Invalid Link Token',
+    hint: 'The link token is wrong/expired. Re-run generate-token and use the fresh one.',
+  },
+  'ABDM-1030': {
+    message: 'Invalid / not-found request ID',
+    hint: 'REQUEST-ID is malformed or unknown to ABDM. Send a fresh UUID per call.',
+  },
+  'ABDM-1035': {
+    message: 'Invalid HIP ID',
+    hint: 'X-HIP-ID does not match a registered HIP. Check the facility HIP id.',
+  },
+  'ABDM-1038': {
+    message: 'ABHA address and Link token mismatch',
+    hint: 'The link token was issued for a different ABHA address. Regenerate it for this patient.',
+  },
+  'ABDM-1051': {
+    message: 'Invalid ABHA Number or ABHA Address',
+    hint: 'Both identifiers must belong to the same patient. Recheck against the profile.',
+  },
+  'ABDM-1052': {
+    message: "Invalid TransactionId or response's requestId",
+    hint: 'The callback must echo the exact transactionId / requestId from the original call.',
+  },
+  'ABDM-1055': {
+    message: 'Invalid HIP Id or PHR Id',
+    hint: 'Verify X-HIP-ID and the patient PHR (ABHA address) are correct and registered.',
+  },
+  'ABDM-1057': {
+    message: 'Invalid Care Contexts',
+    hint: 'A care context reference is unknown or malformed. Match what you linked earlier.',
+  },
+  'ABDM-1060': {
+    message: 'Invalid Patient Reference Number',
+    hint: 'patientReference must be the id you registered the patient under at the HIP.',
+  },
+  'ABDM-1065': {
+    message: 'Invalid X Auth token',
+    hint: 'The patient X-Auth token is wrong/expired. Get a fresh one before linking.',
+  },
+  'ABDM-1066': {
+    message: 'Invalid JWT token',
+    hint: 'Gateway token rejected. Fetch a fresh session token (X-CM-ID: sbx) and retry once.',
+  },
+  'ABDM-1092': {
+    message: 'Duplicate Link token request',
+    hint: 'A generate-token for this patient is already in flight. Do not resend; wait for the callback.',
+  },
+  'ABDM-1112': {
+    message: 'Invalid or already expired consent artefact id',
+    hint: 'The consentId is expired/unknown. Do not retry; the consent must be re-granted.',
+  },
+  'ABDM-1149': {
+    message: 'Intent type not supported at HIP end',
+    hint: 'This discovery/link intent is not enabled for your HIP. Check registered capabilities.',
+  },
+  'ABDM-1407': {
+    message: 'ABHA number is deactivated',
+    hint: 'The patient must reactivate their ABHA before records can be linked/shared.',
+  },
+  'ABDM-2403': {
+    message: 'Invalid X-CM-ID',
+    hint: 'Send X-CM-ID: sbx in sandbox (the correct consent-manager id for the environment).',
+  },
+  'ABDM-2406': {
+    message: 'Invalid API sequence / status flow',
+    hint: 'Calls arrived out of order. Follow the documented flow (discover → init → confirm).',
+  },
 };
 
 // Pull the code out of an ABDM body, wherever it sits, and normalize it.

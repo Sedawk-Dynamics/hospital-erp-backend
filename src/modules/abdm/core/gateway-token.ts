@@ -21,6 +21,7 @@ export const getToken = async (): Promise<string> => {
                     'Content-Type': 'application/json',
                     'REQUEST-ID': randomUUID(),
                     'TIMESTAMP': new Date().toISOString(),
+                    'X-CM-ID': 'sbx',
                 }
             }
         )

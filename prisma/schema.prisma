@@ -2318,6 +2318,7 @@ model Patient {
   privacySettings           PatientPrivacySetting?
   abhaSyncLogs              AbhaSyncLog[]
   abdmConsentRequests       AbdmConsentRequest[]
+  abdmDataRequests          AbdmDataRequest[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -9806,9 +9807,72 @@ model AbdmConsentRequest {
 
   patient     Patient @relation(fields: [patientId], references: [id])
   requestedByUser User @relation(fields: [requestedBy], references: [id])
+  artefacts   AbdmConsentArtefact[]
 
   @@map("abdm_consent_requests")
 }
+
+
+model AbdmConsentArtefact {
+  id                String   @id @default(uuid())              // our own PK
+  artefactId        String   @unique @map("artefact_id")       // ABDM's artefact (consent) id
+  consentRequestId  String   @map("consent_request_id")        // FK
+  status            AbdmConsentStatus
+  hiTypes           String[]
+  signature         String?
+  permission        Json?
+  careContexts      Json?
+  hip               Json?
+  raw               Json?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  consentRequest AbdmConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
+  dataRequests   AbdmDataRequest[]
+
+  @@map("abdm_consent_artefacts")
+}
+
+
+model AbdmDataRequest {
+  id               String   @id @default(uuid())
+  patientId        String   @map("patient_id")           // derived from the consent (not from client)
+  artefactId       String   @map("artefact_id")          // which consent artefact (FK)
+  requestId        String   @unique @map("request_id")   // your REQUEST-ID for this call
+  transactionId    String?  @unique @map("transaction_id") // from on-request callback
+  privateKey       String   @map("private_key")          // to decrypt (keep secure)
+  nonce            String
+  dataPushUrl      String   @map("data_push_url")
+  status           String   @default("REQUESTED")        // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  artefact AbdmConsentArtefact @relation(fields: [artefactId], references: [artefactId])
+  patient  Patient @relation(fields: [patientId], references: [id])
+  healthRecords AbdmHealthRecord[]
+
+  @@map("abdm_data_requests")
+}
+
+
+model AbdmHealthRecord {
+  id            String   @id @default(uuid())
+  transactionId String   @map("transaction_id")        // FK → AbdmDataRequest.transactionId
+  careContextReference String? @map("care_context_reference")
+  encryptedData Json                                    // raw encrypted bundle as received
+  decrypted     Boolean  @default(false)
+  decryptedData Json?    @map("decrypted_data")         // filled once decryption is built
+  receivedAt    DateTime @default(now()) @map("received_at")
+
+  dataRequest AbdmDataRequest @relation(fields: [transactionId], references: [transactionId])
+
+  @@map("abdm_health_records")
+}
+
+
+
+
+
+
+
 
 
 

@@ -57,6 +57,7 @@ import { hospitalBrandingRoutes } from './hospital-branding/hospital-branding.ro
 import { hospitalSettingsRoutes } from './hospital-settings/hospital-settings.routes';
 import { gstRoutes } from './gst/gst.routes';
 import { m1Routes } from './abdm/m1/routes';
+import { m2Routes } from './abdm/m2/routes';
 import { m3Routes } from './abdm/m3/routes';
 
 // Platform SNOMED CT descriptions and the SNOMED → ICD-10 cross-map used by
@@ -74,6 +75,7 @@ import { counsellingRoutes } from './counselling/counselling.routes';
 import { icuRoute } from './icu/icu.routes';
 import { specialityRoute } from './speciality/speciality.route';
 import { mccdRoute } from './mccd/mccd.route';
+import { m2Callback } from './abdm/callbacks/m2/routes';
 
 const apiRouter = Router();
 
@@ -209,6 +211,7 @@ apiRouter.use('/icu',authenticate,userTierLimiter,icuRoute);
 apiRouter.use('/speciality',authenticate,userTierLimiter,specialityRoute)
 apiRouter.use('/mccd', mccdRoute);
 apiRouter.use('/abdm/m1', authenticate, userTierLimiter, m1Routes);
+apiRouter.use('/abdm/m2', authenticate, userTierLimiter, m2Routes);
 apiRouter.use('/abdm/m3', authenticate, userTierLimiter, m3Routes);
 
 export { apiRouter };

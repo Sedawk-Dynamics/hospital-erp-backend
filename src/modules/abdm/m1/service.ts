@@ -45,10 +45,18 @@ export const verifyAadhaarOtp = async (data: verifyAadharOtpType) => {
 
     // abdmRequest returns the body; ABHA number is nested under ABHAProfile
     const abhaNumber = res?.ABHAProfile?.ABHANumber;
+    // When the ABHA already exists, the profile carries its preferred address;
+    // on a fresh ABHA this is absent and the address is set later in createAbhaAddress.
+    const existingAbhaAddress = res?.ABHAProfile?.preferredAddress;
     if (data.patientId && abhaNumber) {
       await prisma.patient.update({
         where: { id: data.patientId },
-        data: { abhaNumber },
+        data: {
+          abhaNumber,
+          ...(existingAbhaAddress
+            ? { abhaAddress: existingAbhaAddress, abhaLinked: true, abhaLinkedAt: new Date() }
+            : {}),
+        },
       });
     }
     return res;

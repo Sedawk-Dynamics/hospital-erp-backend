@@ -6,18 +6,24 @@ import { prisma } from '../../../config/database';
 import { consentDetailsType, ConsentRequestStatusType, ConsentRequestType, HealthInformationNotifyType, HealthInformationRequestType, HiuOnNotifyType } from "./validation";
 import { error } from "console";
 import { getAbdmCard } from "../m1/service";
+import { randomUUID } from "crypto";
+import { AppError } from "@/shared/appError";
 
 export const requestConsent = async (data: ConsentRequestType,userId:string) => {
   const hiuId=data.hiuId;
   if (!hiuId) throw new Error('HIU ID is missing: register the facility as an HIU on ABDM first');
 
+  const requestId=randomUUID();
   const user=await prisma.user.findUnique({where:{id:userId}});
   const userName=[user?.firstName, user?.lastName].filter(Boolean).join(" ");
   try {
     const res = await abdmRequest({
       method: "POST",
       url: `${abdmConfig.gatewayURl}/api/hiecm/consent/v3/request/init`,
-      headers:{'X-CM-ID':"sbx"},
+      headers:{
+        'X-CM-ID':"sbx",
+        "REQUEST-ID":requestId
+      },
       data: {
         consent: {
           purpose: { ...data.purpose, refUri: abdmConfig.refUri },   
@@ -42,12 +48,24 @@ export const requestConsent = async (data: ConsentRequestType,userId:string) => 
         },
       },
     });
+
+    const patient=await prisma.patient.findFirst({where:{abhaAddress:data.abhaAddress}});
+    if(!patient)throw new AppError("patient not found",404);
+
+    await prisma.abdmConsentRequest.create({
+      data:{
+        patientId:patient.id,
+        requestedBy:userId,
+        requestId:requestId,
+        hiuId:hiuId,
+        status:"REQUESTED",
+      }
+    })
     return res;
   } catch (error) {
     throw toAbdmError(error);
   }
 };
-
 
 
 export const consentRequestStatus=async(data:ConsentRequestStatusType)=>{
@@ -111,14 +129,23 @@ export const consentDetails=async(data:consentDetailsType)=>{
 
 
 export const requestHealthInformation=async(data:HealthInformationRequestType)=>{
+  const requestId=randomUUID();
+  const {privateKey,nonce, keyMaterial } = generateKeyMaterial();
 
-  const { keyMaterial } = generateKeyMaterial();
+  // Derive the patient from the consent chain (never trust a client-sent patientId).
+  const artefact = await prisma.abdmConsentArtefact.findUnique({
+    where: { artefactId: data.consentId },
+    include: { consentRequest: true },
+  });
+  if (!artefact) throw new Error(`No consent artefact found for ${data.consentId}`);
+  const patientId = artefact.consentRequest.patientId;
 
   try {
     const res=await abdmRequest({
       method:"POST",
       url:`${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/request`,
       headers:{
+        "REQUEST-ID":requestId,
         "X-CM-ID":"sbx",
         "X-HIU-ID":data.hiuId
       },
@@ -131,6 +158,16 @@ export const requestHealthInformation=async(data:HealthInformationRequestType)=>
           dataPushUrl: `${abdmConfig.callbackBaseUrl}/api/v3/hiu/health-information/transfer`,
           keyMaterial,
         }
+      }
+    })
+    await prisma.abdmDataRequest.create({
+      data:{
+        patientId,                                                   // derived from the consent
+        artefactId:data.consentId,                                   // what we requested, not the 202 body
+        requestId,
+        privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(), // KeyObject → PEM string
+        nonce,
+        dataPushUrl:`${abdmConfig.callbackBaseUrl}/api/v3/hiu/health-information/transfer`,
       }
     })
     return res;
