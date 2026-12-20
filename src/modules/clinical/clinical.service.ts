@@ -4,7 +4,21 @@ import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
 import { abnormalFindings } from '../../shared/vitals-ranges';
 import { notifyUsers, doctorUserIdFromProfile, usersWithRoles } from '../../shared/notify';
-import { istDayStart, istDayEnd, toEventInstant } from '../../shared/date.utils';
+import { istDayStart, istDayEnd, toEventInstant, formatIST } from '../../shared/date.utils';
+
+/**
+ * ADMIN-342: the instant an admission or discharge happened. A bare date for
+ * today means now; an earlier date comes with the time the user typed (the
+ * forms now ask for it). A time in the future is a typing mistake — refused,
+ * with five minutes' grace for clock drift between the desk and the server.
+ */
+export function eventTime(value: string | Date | null | undefined, what: 'Admission' | 'Discharge', now: Date = new Date()): Date {
+  const at = toEventInstant(value, now);
+  if (at.getTime() > now.getTime() + 5 * 60_000) {
+    throw AppError.badRequest(`${what} time (${formatIST(at)}) cannot be in the future.`);
+  }
+  return at;
+}
 import { getPaginationParams } from '../../shared/pagination';
 import { normalizeAdmissionType, type AdmissionType } from '../../shared/admission-type';
 import { ACTIVE_ADMISSION_STATUS, isActiveAdmission } from '../../shared/admission-status';
@@ -568,7 +582,7 @@ export async function createAdmission(tenantId: string, userId: string, data: Cr
         wardId: data.wardId ?? bed?.wardId ?? undefined,
         bedId: data.bedId ?? undefined,
         // Date-only input means "now" today, not UTC midnight (05:30 IST) — gap 342.
-        admissionDate: toEventInstant(data.admissionDate),
+        admissionDate: eventTime(data.admissionDate, 'Admission'),
         expectedDischargeDate: data.expectedDischargeDate
           ? new Date(data.expectedDischargeDate)
           : undefined,
@@ -1208,6 +1222,14 @@ export async function dischargePatient(
     }
 
     const billing = await import('../billing/billing.service');
+    // A surgery's cost is added by hand, so one left out would otherwise go unpaid.
+    const surgeries = await billing.getSurgeriesToBill(tenantId, admission.visitId);
+    if (surgeries.length) {
+      throw AppError.badRequest(
+        `The surgery cost is not on the bill yet: ${surgeries.map((s) => s.procedureName).join(', ')}. ` +
+          'The front desk or hospital admin must add it before discharging this patient.',
+      );
+    }
     const outstanding = await billing.getAdmissionOutstanding(tenantId, id);
     // A linked payer case may keep the insurer settlement open after physical
     // discharge, but it can never waive the patient's co-pay/deductible. The
@@ -1230,7 +1252,14 @@ export async function dischargePatient(
     );
   }
 
-  const dischargeDate = toEventInstant(data?.dischargeDate); // gap 342
+  const dischargeDate = eventTime(data?.dischargeDate, 'Discharge'); // gap 342
+  // ADMIN-342: with a time box on the form, a typed time can land before the
+  // admission — that would print a stay that ends before it began.
+  if (dischargeDate.getTime() < new Date(admission.admissionDate).getTime()) {
+    throw AppError.badRequest(
+      `Discharge time (${formatIST(dischargeDate)}) is before the admission time (${formatIST(admission.admissionDate)}). Check the discharge date and time.`,
+    );
+  }
 
   const updated = await prisma.$transaction(async (tx) => {
     if (data?.payerCaseId && data.releaseUndertaking) {
@@ -3609,7 +3638,7 @@ export async function acceptAdmissionRequest(
             patientId: existing.patientId,
             doctorId: existing.doctorId,
             visitType: 'ip',
-            visitDate: toEventInstant(data.admissionDate), // gap 342
+            visitDate: eventTime(data.admissionDate, 'Admission'), // gap 342
             chiefComplaint: existing.reason,
             status: 'active',
           },
@@ -3648,7 +3677,7 @@ export async function acceptAdmissionRequest(
           doctorId: existing.doctorId,
           wardId: data.wardId ?? undefined,
           bedId: data.bedId ?? undefined,
-          admissionDate: toEventInstant(data.admissionDate), // gap 342
+          admissionDate: eventTime(data.admissionDate, 'Admission'), // gap 342
           expectedDischargeDate: data.expectedDischargeDate
             ? new Date(data.expectedDischargeDate)
             : undefined,
@@ -3659,6 +3688,20 @@ export async function acceptAdmissionRequest(
         },
       });
       admissionId = adm.id;
+
+      // Gap item 283: the deposit taken on a direct admit gets its receipt and
+      // receipt voucher like one taken on the admission form. It used to be a
+      // bare number on the stay, missing from the advances register.
+      const depositTaken = Number(data.depositAmount ?? data.advanceAmount ?? 0);
+      if (depositTaken > 0) {
+        const billing = await import('../billing/billing.service');
+        await billing.recordAdmissionDepositReceipt(tx, tenantId, userId, {
+          patientId: existing.patientId,
+          admissionId: adm.id,
+          amount: depositTaken,
+          paymentMethod: (data as any).depositPaymentMethod,
+        });
+      }
 
       // Bed → occupied (only when a bed was chosen). Tolerate the "reserved for
       // this patient" pre-state.
@@ -3798,7 +3841,7 @@ export async function admitFromReservation(
           patientId: reservation.patientId,
           doctorId: reservation.doctorId,
           visitType: 'ip',
-          visitDate: toEventInstant(data.admissionDate), // gap 342
+          visitDate: eventTime(data.admissionDate, 'Admission'), // gap 342
           chiefComplaint: reservation.diagnosis ?? undefined,
           status: 'active',
         },
@@ -3818,7 +3861,7 @@ export async function admitFromReservation(
         doctorId: reservation.doctorId,
         wardId: reservation.wardId ?? undefined,
         bedId: targetBedId ?? undefined,
-        admissionDate: toEventInstant(data.admissionDate), // gap 342
+        admissionDate: eventTime(data.admissionDate, 'Admission'), // gap 342
         expectedDischargeDate: data.expectedDischargeDate
           ? new Date(data.expectedDischargeDate)
           : undefined,
@@ -3834,6 +3877,19 @@ export async function admitFromReservation(
         bed: { select: { id: true, bedNumber: true } },
       },
     });
+
+    // Gap item 283: the deposit taken on admission from a reservation gets its
+    // receipt and receipt voucher, the same as on the admission form.
+    const depositTaken = Number(adm.depositAmount ?? 0);
+    if (depositTaken > 0) {
+      const billing = await import('../billing/billing.service');
+      await billing.recordAdmissionDepositReceipt(tx, tenantId, userId, {
+        patientId: reservation.patientId,
+        admissionId: adm.id,
+        amount: depositTaken,
+        paymentMethod: (data as any).depositPaymentMethod,
+      });
+    }
 
     // Bed → occupied (tolerates the reserved-for-this-patient pre-state).
     if (targetBedId) {

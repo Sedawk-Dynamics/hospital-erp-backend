@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { findCatalogIssues, isPlaceholderText, normaliseTestName } from '../../../../src/modules/lab/lab-catalog-quality';
+import { allPriceConflicts } from '../../../../src/modules/lab/lab-price-guard';
 import { isPlatformTestRecord } from '../../../../src/modules/lab/lab-units.service';
 
 describe('lab catalogue review flags (gap 369)', () => {
@@ -20,10 +21,14 @@ describe('lab catalogue review flags (gap 369)', () => {
       { id: 'cbc', testName: 'Complete Blood Count (CBC)', price: 350, parameters: [{ name: 'Hemoglobin' }, { name: 'WBC' }] },
     ]);
     expect(issues.map((i) => i.kind)).toContain('placeholder_text');
-    const dup = issues.find((i) => i.kind === 'duplicate_name')!;
-    expect([...dup.testIds].sort()).toEqual(['a', 'b']);
-    const price = issues.find((i) => i.kind === 'price_above_panel')!;
-    expect(price.testIds).toEqual(['h', 'cbc']);
+    const dups = issues.filter((i) => i.kind === 'possible_duplicate');
+    expect(dups.map((d) => [...d.testIds].sort())).toEqual([['a', 'b']]);
+    // ADMIN-369: price checks moved to lab-price-guard (acknowledgeable there).
+    const price = allPriceConflicts([
+      { id: 'h', testName: 'Haemoglobin', price: 700 },
+      { id: 'cbc', testName: 'Complete Blood Count (CBC)', price: 350, parameters: [{ name: 'Hemoglobin' }, { name: 'WBC' }] },
+    ]);
+    expect([price[0].testId, price[0].panelId]).toEqual(['h', 'cbc']);
     expect(normaliseTestName('Haemoglobin')).toBe('hemoglobin');
   });
 });

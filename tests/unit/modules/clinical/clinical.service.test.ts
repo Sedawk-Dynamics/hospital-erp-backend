@@ -572,6 +572,13 @@ describe('ClinicalService', () => {
       expect(result.dischargedBy).toBe(USER_ID);
     });
 
+    it('is refused while a completed surgery has no cost on the bill', async () => {
+      mockPublishedDischargeSummary();
+      vi.mocked(prisma.admission.findFirst).mockResolvedValue({ ...mockAdmission, status: 'admitted' } as any);
+      vi.mocked(prisma.otRequest.findMany).mockResolvedValueOnce([{ id: 'ot-1', procedureName: 'Knee surgery' }] as any);
+      await expect(dischargePatient(TENANT_ID, 'admission-1', USER_ID)).rejects.toThrow(/surgery cost is not on the bill yet: Knee surgery/);
+    });
+
     // #264: a refused final bill never fails the discharge, and never vanishes.
     it('says why the final bill was not issued, and that the charges are still there', async () => {
       const billing = await import('../../../../src/modules/billing/billing.service');

@@ -486,6 +486,7 @@ export async function billOtRequest(
     const result = await billingService.billOtRequest(tenantId, req.params.otRequestId as string, req.user!.userId, {
       collectPayment: req.body?.collectPayment === true,
       paymentMethod: req.body?.paymentMethod,
+      serviceTariffId: req.body?.serviceTariffId,
     });
     sendResponse({
       res,

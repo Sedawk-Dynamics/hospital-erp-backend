@@ -143,44 +143,69 @@ const INVENTORY_LABEL: Record<string, string> = {
   hold: 'pharmacy_hold', vendor_return: 'vendor_return',
 };
 
-/** Drug movements in a window, shaped for the Detailed Analysis rollup. */
+/**
+ * Drug movements in a window, shaped for the Detailed Analysis rollup.
+ * ADMIN-349: the logged rows plus the rows rebuilt for any part of the window
+ * before the log started — a November sale made before the log showed as
+ * Stock Out ₹0 / "No consumption" here while department consumption (read
+ * from the dispensing records) showed it.
+ */
 export async function drugMovementsAsStockTransactions(tenantId: string, from: Date, to: Date) {
-  if (!(await drugStockMovementsReady())) return [];
-  const rows = await prisma.drugStockMovement.findMany({
-    where: { tenantId, createdAt: { gte: from, lte: to } },
-    select: { drugId: true, movementType: true, quantity: true, unitCost: true, createdAt: true },
-  });
-  if (!rows?.length) return [];
-  const drugs = await prisma.drugFormulary.findMany({
-    where: { tenantId, id: { in: [...new Set(rows.map((r) => r.drugId))] } },
-    select: { id: true, drugName: true, category: true },
-  });
-  const byId = new Map(drugs.map((d) => [d.id, d]));
-  return rows.map((r) => {
+  const logged = await drugStockMovementsReady();
+  const logStart = await movementLogStart(tenantId);
+  const preLog = preLogWindow(from, to, logStart);
+  const [rows, rebuilt] = await Promise.all([
+    logged
+      ? prisma.drugStockMovement.findMany({
+          where: { tenantId, createdAt: { gte: from, lte: to } },
+          select: { drugId: true, movementType: true, quantity: true, unitCost: true, createdAt: true },
+        })
+      : Promise.resolve([]),
+    preLog ? rebuildPreLogMovements(tenantId, preLog) : Promise.resolve([] as RebuiltMovement[]),
+  ]);
+  const loggedRows = (rows ?? []) as Array<{ drugId: string; movementType: string; quantity: number; unitCost: unknown; createdAt: Date }>;
+  const drugIds = [...new Set(loggedRows.map((r) => r.drugId))];
+  const drugs = drugIds.length
+    ? await prisma.drugFormulary.findMany({
+        where: { tenantId, id: { in: drugIds } },
+        select: { id: true, drugName: true, category: true },
+      })
+    : [];
+  const byId = new Map((drugs ?? []).map((d) => [d.id, d]));
+  const shape = (r: { drugId: string; movementType: string; quantity: number; unitCost: unknown; createdAt: Date }, name?: string, category?: unknown) => {
     const qty = Math.abs(r.quantity);
     const unit = r.unitCost != null ? Number(r.unitCost) : null;
-    const d = byId.get(r.drugId);
     return {
       transactionType: inventoryTypeForMovement(r.movementType, r.quantity),
       quantity: qty,
       unitCost: unit,
       totalCost: unit != null ? Math.round(unit * qty * 100) / 100 : null,
       createdAt: r.createdAt,
-      inventoryItem: { id: r.drugId, itemName: d?.drugName ?? 'Medication', category: String(d?.category ?? 'drug') },
+      inventoryItem: { id: r.drugId, itemName: name ?? 'Medication', category: String(category ?? 'drug') },
     };
-  });
+  };
+  return [
+    ...loggedRows.map((r) => shape(r, byId.get(r.drugId)?.drugName, byId.get(r.drugId)?.category)),
+    ...rebuilt.map((r) =>
+      shape({ ...r, createdAt: r.date }, r.drugName, r.drug?.category),
+    ),
+  ];
 }
 
 /**
  * Pharmacy outflow rows for the Inventory "Stock Out" history, newest first,
  * in the same shape as `getStockTransactions` rows. `take` is how many of the
  * newest to return (the caller merges and pages).
+ *
+ * ADMIN-349: the same movements Detailed Analysis counts as stock out — the
+ * logged outflows (not adjustments, which that report keeps separate) plus the
+ * outflows rebuilt for the time before the log — each with its document number.
  */
 export async function drugOutflowAsStockTransactions(
   tenantId: string,
   opts: { take: number; fromDate?: Date; toDate?: Date; search?: string },
 ): Promise<{ rows: any[]; total: number }> {
-  if (!(await drugStockMovementsReady())) return { rows: [], total: 0 };
+  const logged = await drugStockMovementsReady();
   const createdAt =
     opts.fromDate || opts.toDate
       ? { ...(opts.fromDate ? { gte: opts.fromDate } : {}), ...(opts.toDate ? { lte: opts.toDate } : {}) }
@@ -192,61 +217,94 @@ export async function drugOutflowAsStockTransactions(
       select: { id: true },
       take: 500,
     });
-    drugIds = hits.map((h) => h.id);
+    drugIds = (hits ?? []).map((h) => h.id);
     if (!drugIds.length) return { rows: [], total: 0 };
   }
   const where = {
     tenantId,
     quantity: { lt: 0 },
+    movementType: { notIn: ['receipt', 'adjustment'] },
     ...(createdAt ? { createdAt } : {}),
     ...(drugIds ? { drugId: { in: drugIds } } : {}),
   };
-  const [rows, total] = await Promise.all([
-    prisma.drugStockMovement.findMany({ where, orderBy: { createdAt: 'desc' }, take: opts.take }),
-    prisma.drugStockMovement.count({ where }),
+  const logStart = await movementLogStart(tenantId);
+  const preLog = preLogWindow(opts.fromDate ?? null, opts.toDate ?? new Date(), logStart);
+  const preLogOpts = { outflowOnly: true, drugIds };
+  const [rows, loggedTotal, rebuilt, rebuiltTotal] = await Promise.all([
+    logged
+      ? prisma.drugStockMovement.findMany({ where, orderBy: { createdAt: 'desc' }, take: opts.take })
+      : Promise.resolve([]),
+    logged ? prisma.drugStockMovement.count({ where }) : Promise.resolve(0),
+    preLog ? rebuildPreLogMovements(tenantId, preLog, { ...preLogOpts, take: opts.take }) : Promise.resolve([] as RebuiltMovement[]),
+    preLog ? countPreLogMovements(tenantId, preLog, preLogOpts) : Promise.resolve(0),
   ]);
-  if (!rows?.length) return { rows: [], total: total ?? 0 };
-  const [batches, users] = await Promise.all([
-    prisma.drugBatch.findMany({
-      where: { tenantId, id: { in: [...new Set(rows.map((r) => r.drugBatchId))] } },
-      select: { id: true, batchNumber: true, drug: { select: { id: true, drugName: true, ...UNIT_SELECT } } },
-    }),
-    prisma.user.findMany({
-      where: { id: { in: [...new Set(rows.map((r) => r.performedBy).filter((v): v is string => !!v))] } },
-      select: { id: true, firstName: true, lastName: true },
-    }),
+  const loggedRows = (rows ?? []) as any[];
+  const [batches, users, docNumber] = await Promise.all([
+    loggedRows.length
+      ? prisma.drugBatch.findMany({
+          where: { tenantId, id: { in: [...new Set(loggedRows.map((r) => r.drugBatchId))] } },
+          select: { id: true, batchNumber: true, drug: { select: { id: true, drugName: true, ...UNIT_SELECT } } },
+        })
+      : Promise.resolve([]),
+    loggedRows.some((r) => r.performedBy)
+      ? prisma.user.findMany({
+          where: { id: { in: [...new Set(loggedRows.map((r) => r.performedBy).filter((v): v is string => !!v))] } },
+          select: { id: true, firstName: true, lastName: true },
+        })
+      : Promise.resolve([]),
+    documentNumbersFor(tenantId, loggedRows),
   ]);
-  const batchById = new Map(batches.map((b) => [b.id, b]));
-  const userById = new Map(users.map((u) => [u.id, u]));
-  return {
-    total: total ?? rows.length,
-    rows: rows.map((r) => {
+  const batchById = new Map(((batches ?? []) as any[]).map((b) => [b.id, b]));
+  const userById = new Map(((users ?? []) as any[]).map((u) => [u.id, u]));
+  const shape = (r: {
+    id: string; movementType: string; quantity: number; drugId: string; drug: any; batchNumber: string | null;
+    referenceId: string | null; unitCost: unknown; notes: string | null; party: string | null;
+    performer: unknown; createdAt: Date; documentNumber: string | null; reconstructed: boolean;
+  }) => ({
+    id: r.id,
+    source: 'pharmacy',
+    transactionType: 'stock_out',
+    quantity: Math.abs(r.quantity),
+    // 345: the same words the sale's bill line prints.
+    quantityText: formatDrugQty(Math.abs(r.quantity), r.drug),
+    batchNumber: r.batchNumber,
+    referenceType: INVENTORY_LABEL[r.movementType] ?? r.movementType,
+    referenceId: r.referenceId,
+    documentNumber: r.documentNumber,
+    unitCost: r.unitCost,
+    notes: r.notes ?? r.party ?? null,
+    department: r.party ? { id: null, name: r.party } : { id: null, name: 'Pharmacy' },
+    performer: r.performer ?? null,
+    supplier: null,
+    createdAt: r.createdAt,
+    reconstructed: r.reconstructed,
+    inventoryItem: {
+      id: r.drugId,
+      itemName: r.drug?.drugName ?? 'Medication',
+      itemCode: null,
+      unitOfMeasurement: r.drug?.unitOfMeasurement ?? null,
+    },
+  });
+  const merged = [
+    ...loggedRows.map((r) => {
       const b = batchById.get(r.drugBatchId);
-      return {
-        id: r.id,
-        source: 'pharmacy',
-        transactionType: 'stock_out',
-        quantity: Math.abs(r.quantity),
-        // 345: the same words the sale's bill line prints.
-        quantityText: formatDrugQty(Math.abs(r.quantity), b?.drug),
-        batchNumber: b?.batchNumber ?? null,
-        referenceType: INVENTORY_LABEL[r.movementType] ?? r.movementType,
-        referenceId: r.referenceId,
-        unitCost: r.unitCost,
-        notes: r.notes ?? r.party ?? null,
-        department: r.party ? { id: null, name: r.party } : { id: null, name: 'Pharmacy' },
+      return shape({
+        ...r, drug: b?.drug, batchNumber: b?.batchNumber ?? null,
         performer: r.performedBy ? userById.get(r.performedBy) ?? null : null,
-        supplier: null,
-        createdAt: r.createdAt,
-        inventoryItem: {
-          id: r.drugId,
-          itemName: b?.drug?.drugName ?? 'Medication',
-          itemCode: null,
-          unitOfMeasurement: b?.drug?.unitOfMeasurement ?? null,
-        },
-      };
+        documentNumber: docNumber(r), reconstructed: false,
+      });
     }),
-  };
+    ...rebuilt.map((r) =>
+      shape({
+        ...r, createdAt: r.date, notes: null,
+        // The ward / patient / supplier the stock went to.
+        referenceId: r.referenceId, reconstructed: true,
+      }),
+    ),
+  ]
+    .sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime())
+    .slice(0, opts.take);
+  return { total: (loggedTotal ?? 0) + rebuiltTotal, rows: merged };
 }
 
 // ── The Pharmacy Stock Ledger (349) ─────────────────────────────────────────
@@ -274,6 +332,8 @@ export interface StockLedgerEntry {
    */
   by: string | null;
   referenceId: string;
+  /** ADMIN-349: the bill (PH-…), transfer, return or invoice number; null when the movement has none. */
+  documentNumber: string | null;
   /** Running balance after this row — only when the ledger is for one drug. */
   balance: number | null;
   /** Rebuilt from source documents because it predates the movement log. */
@@ -282,14 +342,289 @@ export interface StockLedgerEntry {
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A date-only bound is an India-time calendar day, inclusive at both ends. */
-function ledgerBound(value: string | undefined, end: boolean): Date | null {
+/**
+ * A date-only bound is an India-time calendar day, inclusive at both ends.
+ * ADMIN-349: exported so the Stock Out history filters by the same days the
+ * ledger and Detailed Analysis do (it parsed '2026-11-13' as UTC midnight, so
+ * a from=to filter covered no time at all and came back empty).
+ */
+export function istDayBound(value: string | undefined, end: boolean): Date | null {
   if (!value) return null;
   if (DATE_ONLY.test(value)) {
     return new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}+05:30`);
   }
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+const ledgerBound = istDayBound;
+
+// ── History that predates the movement log (ADMIN-349) ──────────────────────
+//
+// The log only starts on the day it shipped. Sales, transfers and returns made
+// before that left no movement row, so every screen that read the log alone
+// (Detailed Analysis, Stock Out) showed ₹0 for those weeks while reports built
+// on the source documents (department consumption) showed the sale. Every
+// reader now takes the logged rows from the log's start, and rebuilds the rows
+// before it from the documents — one helper, so they all agree.
+
+/** When the tenant's movement log starts; null when nothing is logged yet. */
+export async function movementLogStart(tenantId: string): Promise<Date | null> {
+  if (!(await drugStockMovementsReady())) return null;
+  const agg = await prisma.drugStockMovement.aggregate({ where: { tenantId }, _min: { createdAt: true } });
+  return ((agg as any)?._min?.createdAt as Date | undefined) ?? null;
+}
+
+/** The part of [from, to] before the log starts (to inclusive), or null when there is none. */
+export function preLogWindow(
+  from: Date | null | undefined,
+  to: Date,
+  logStart: Date | null,
+): { gte?: Date; lt: Date } | null {
+  const toExclusive = new Date(to.getTime() + 1);
+  const lt = logStart && logStart < toExclusive ? logStart : toExclusive;
+  if (from && lt <= from) return null;
+  return { ...(from ? { gte: from } : {}), lt };
+}
+
+export interface RebuiltMovement {
+  id: string;
+  date: Date;
+  movementType: DrugMovementType;
+  /** Signed base units, like a logged row. */
+  quantity: number;
+  drugId: string;
+  drugName: string;
+  /** The formulary row (units, category) for wording quantities. */
+  drug: any;
+  drugBatchId: string | null;
+  batchNumber: string;
+  unitCost: number | null;
+  referenceType: string;
+  referenceId: string;
+  /** Bill / transfer / return / invoice number. */
+  documentNumber: string | null;
+  party: string | null;
+  by: string | null;
+  performer: { id?: string; firstName: string; lastName: string | null } | null;
+}
+
+const DRUG_SELECT = { id: true, drugName: true, category: true, ...UNIT_SELECT } as const;
+const cost = (v: unknown) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+
+/**
+ * Receipts, sales/dispenses, processed returns and drug transfers in a window
+ * before the movement log, rebuilt from their documents, newest first.
+ * `outflowOnly` keeps what left stock (sales, dispenses, vendor returns,
+ * transfers). Adjustments were never itemised before the log and are not here.
+ */
+function preLogWheres(
+  tenantId: string,
+  window: { gte?: Date; lt: Date },
+  opts: { drugIds?: string[]; outflowOnly?: boolean },
+) {
+  const drugIn = opts.drugIds ? { in: opts.drugIds } : undefined;
+  const viaBatch = drugIn ? { drugBatch: { drugId: drugIn } } : {};
+  return {
+    receipts: { tenantId, createdAt: window, ...(drugIn ? { drugId: drugIn } : {}) },
+    dispenses: { tenantId, cancelledAt: null, dispensedAt: window, ...viaBatch },
+    returns: {
+      tenantId, status: 'processed' as const, createdAt: window, drugBatchId: { not: null },
+      ...(opts.outflowOnly ? { returnType: 'vendor_return' as const } : {}),
+      ...viaBatch,
+    },
+    // A drug transfer left the batch when it was dispatched (old four-step
+    // flow) or recorded (current flow, which stamps dispatchedAt too).
+    transfers: {
+      tenantId, drugBatchId: { not: null }, status: { in: ['dispatched' as const, 'received' as const] },
+      dispatchedAt: window, ...viaBatch,
+    },
+  };
+}
+
+/** How many rows `rebuildPreLogMovements` would return (for paging totals). */
+export async function countPreLogMovements(
+  tenantId: string,
+  window: { gte?: Date; lt: Date },
+  opts: { drugIds?: string[]; outflowOnly?: boolean } = {},
+): Promise<number> {
+  const w = preLogWheres(tenantId, window, opts);
+  const counts = await Promise.all([
+    opts.outflowOnly ? Promise.resolve(0) : prisma.drugBatch.count({ where: w.receipts }),
+    prisma.dispensingRecord.count({ where: w.dispenses }),
+    prisma.drugReturn.count({ where: w.returns }),
+    prisma.stockTransfer.count({ where: w.transfers }),
+  ]);
+  return counts.reduce((s: number, n) => s + (Number(n) || 0), 0);
+}
+
+export async function rebuildPreLogMovements(
+  tenantId: string,
+  window: { gte?: Date; lt: Date },
+  opts: { drugIds?: string[]; outflowOnly?: boolean; take?: number } = {},
+): Promise<RebuiltMovement[]> {
+  const w = preLogWheres(tenantId, window, opts);
+  // With `take`, each source gives its newest N: the merged newest N is among them.
+  const newest = (field: string): any => (opts.take ? { orderBy: { [field]: 'desc' }, take: opts.take } : {});
+  const batchInclude = { select: { id: true, batchNumber: true, purchasePrice: true, drug: { select: DRUG_SELECT } } };
+  const [batches, dispenses, returns, transfers] = await Promise.all([
+    opts.outflowOnly
+      ? Promise.resolve([])
+      : prisma.drugBatch.findMany({
+          where: w.receipts,
+          include: { drug: { select: DRUG_SELECT }, supplier: { select: { name: true } } },
+          ...newest('createdAt'),
+        }),
+    prisma.dispensingRecord.findMany({
+      where: w.dispenses,
+      include: {
+        drugBatch: batchInclude,
+        patient: { select: { firstName: true, lastName: true, mrn: true } },
+        dispenser: { select: { id: true, firstName: true, lastName: true } },
+      },
+      ...newest('dispensedAt'),
+    }),
+    prisma.drugReturn.findMany({
+      where: w.returns,
+      include: {
+        drugBatch: batchInclude,
+        drug: { select: DRUG_SELECT },
+        supplier: { select: { name: true } },
+        processor: { select: { id: true, firstName: true, lastName: true } },
+      },
+      ...newest('createdAt'),
+    }),
+    prisma.stockTransfer.findMany({
+      where: w.transfers,
+      include: {
+        drugBatch: batchInclude,
+        toWard: { select: { name: true } },
+        toDepartment: { select: { name: true } },
+        dispatcher: { select: { id: true, firstName: true, lastName: true } },
+      },
+      ...newest('dispatchedAt'),
+    }),
+  ]);
+
+  const billIds = [...new Set((dispenses as any[]).map((d) => d.billId).filter((v): v is string => !!v))];
+  const bills = billIds.length
+    ? await prisma.bill.findMany({ where: { tenantId, id: { in: billIds } }, select: { id: true, billNumber: true } })
+    : [];
+  const billNo = new Map(((bills ?? []) as any[]).map((b) => [b.id as string, (b.billNumber as string) ?? null]));
+
+  const out: RebuiltMovement[] = [
+    ...(batches as any[]).map((b): RebuiltMovement => ({
+      id: `receipt-${b.id}`, date: b.createdAt, movementType: 'receipt', quantity: b.quantityReceived ?? 0,
+      drugId: b.drug?.id ?? b.drugId, drugName: b.drug?.drugName ?? 'Medication', drug: b.drug,
+      drugBatchId: b.id, batchNumber: b.batchNumber, unitCost: cost(b.purchasePrice),
+      referenceType: 'drug_batch', referenceId: b.id, documentNumber: b.invoiceNumber ?? null,
+      // A batch row records no receiving user.
+      party: b.supplier?.name ?? null, by: null, performer: null,
+    })),
+    ...(dispenses as any[]).map((d): RebuiltMovement => ({
+      id: `dispense-${d.id}`, date: d.dispensedAt, movementType: d.billId ? 'sale' : 'dispense',
+      quantity: -(d.quantityDispensed ?? 0),
+      drugId: d.drugBatch?.drug?.id ?? '', drugName: d.drugBatch?.drug?.drugName ?? 'Medication', drug: d.drugBatch?.drug,
+      drugBatchId: d.drugBatchId ?? d.drugBatch?.id ?? null, batchNumber: d.drugBatch?.batchNumber ?? '-',
+      unitCost: cost(d.drugBatch?.purchasePrice),
+      referenceType: d.billId ? 'pharmacy_sale' : 'dispensing_record', referenceId: d.billId ?? d.id,
+      documentNumber: d.billId ? billNo.get(d.billId) ?? null : null,
+      party: d.patient ? `${fullName(d.patient)} (${d.patient.mrn})` : null,
+      by: d.dispenser ? fullName(d.dispenser) : null, performer: d.dispenser ?? null,
+    })),
+    ...(returns as any[]).map((r): RebuiltMovement => {
+      // A vendor return LEAVES stock; the old ledger listed it as an inflow.
+      const outward = r.returnType === 'vendor_return';
+      const drug = r.drugBatch?.drug ?? r.drug;
+      return {
+        id: `return-${r.id}`, date: r.createdAt,
+        movementType: outward ? 'vendor_return' : r.returnType === 'counter_return' ? 'counter_return' : 'patient_return',
+        quantity: outward ? -(r.quantity ?? 0) : r.quantity ?? 0,
+        drugId: drug?.id ?? '', drugName: drug?.drugName ?? 'Medication', drug,
+        drugBatchId: r.drugBatchId ?? null, batchNumber: r.drugBatch?.batchNumber ?? r.batchNumber ?? '-',
+        unitCost: cost(r.drugBatch?.purchasePrice),
+        referenceType: 'drug_return', referenceId: r.id, documentNumber: r.returnNumber ?? null,
+        party: r.supplier?.name ?? null, by: r.processor ? fullName(r.processor) : null, performer: r.processor ?? null,
+      };
+    }),
+    ...(transfers as any[]).map((t): RebuiltMovement => ({
+      id: `transfer-${t.id}`, date: t.dispatchedAt ?? t.createdAt, movementType: 'transfer_out',
+      quantity: -(t.quantityTransferred ?? 0),
+      drugId: t.drugBatch?.drug?.id ?? '', drugName: t.drugBatch?.drug?.drugName ?? 'Medication', drug: t.drugBatch?.drug,
+      drugBatchId: t.drugBatchId ?? null, batchNumber: t.drugBatch?.batchNumber ?? t.batchNumber ?? '-',
+      unitCost: cost(t.drugBatch?.purchasePrice),
+      referenceType: 'stock_transfer', referenceId: t.id, documentNumber: t.transferNumber ?? null,
+      party: t.toWard?.name ?? t.toDepartment?.name ?? t.toLocation ?? null,
+      by: t.dispatcher ? fullName(t.dispatcher) : null, performer: t.dispatcher ?? null,
+    })),
+  ];
+  const sorted = out
+    .filter((m) => m.quantity !== 0 && !!m.drugId && (!opts.drugIds || opts.drugIds.includes(m.drugId)))
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
+  return opts.take ? sorted.slice(0, opts.take) : sorted;
+}
+
+/**
+ * The document number behind each logged movement — the PH-… bill of a sale,
+ * the transfer, return or supplier-invoice number (ADMIN-349: the ledgers
+ * showed a sale with no bill number). Returns a lookup by movement.
+ */
+export async function documentNumbersFor(
+  tenantId: string,
+  rows: Array<{ referenceType: string | null; referenceId: string | null; notes?: string | null }>,
+): Promise<(m: { referenceType: string | null; referenceId: string | null; notes?: string | null }) => string | null> {
+  const ids = (type: string) => [
+    ...new Set(rows.filter((r) => r.referenceType === type && r.referenceId).map((r) => r.referenceId as string)),
+  ];
+  const dispenseIds = ids('dispensing_record');
+  const dispenseRows = dispenseIds.length
+    ? await prisma.dispensingRecord.findMany({ where: { tenantId, id: { in: dispenseIds } }, select: { id: true, billId: true } })
+    : [];
+  const billOfDispense = new Map(((dispenseRows ?? []) as any[]).map((d) => [d.id as string, d.billId as string | null]));
+  const billIds = [...new Set([...ids('pharmacy_sale'), ...[...billOfDispense.values()].filter((v): v is string => !!v)])];
+  const transferIds = ids('stock_transfer');
+  const returnIds = ids('drug_return');
+  const indentIds = ids('indent');
+  const [bills, transfers, returns, indents] = await Promise.all([
+    billIds.length
+      ? prisma.bill.findMany({ where: { tenantId, id: { in: billIds } }, select: { id: true, billNumber: true } })
+      : Promise.resolve([]),
+    transferIds.length
+      ? prisma.stockTransfer.findMany({ where: { tenantId, id: { in: transferIds } }, select: { id: true, transferNumber: true } })
+      : Promise.resolve([]),
+    returnIds.length
+      ? prisma.drugReturn.findMany({ where: { tenantId, id: { in: returnIds } }, select: { id: true, returnNumber: true } })
+      : Promise.resolve([]),
+    indentIds.length
+      ? prisma.medicationIndent.findMany({ where: { tenantId, id: { in: indentIds } }, select: { id: true, indentNumber: true } })
+      : Promise.resolve([]),
+  ]);
+  const indentNo = new Map(((indents ?? []) as any[]).map((i) => [i.id as string, i.indentNumber as string | null]));
+  const billNo = new Map(((bills ?? []) as any[]).map((b) => [b.id as string, b.billNumber as string | null]));
+  const transferNo = new Map(((transfers ?? []) as any[]).map((t) => [t.id as string, t.transferNumber as string | null]));
+  const returnNo = new Map(((returns ?? []) as any[]).map((r) => [r.id as string, r.returnNumber as string | null]));
+  return (m) => {
+    const ref = m.referenceId ?? '';
+    const notes = m.notes ?? null;
+    switch (m.referenceType) {
+      // Sale movements carry the bill number in notes as a fallback.
+      case 'pharmacy_sale':
+        return billNo.get(ref) ?? notes;
+      case 'dispensing_record': {
+        const bill = billOfDispense.get(ref);
+        return bill ? billNo.get(bill) ?? null : null;
+      }
+      case 'stock_transfer':
+        return transferNo.get(ref) ?? notes;
+      case 'drug_return':
+        return returnNo.get(ref) ?? null;
+      case 'indent':
+        return indentNo.get(ref) ?? null;
+      case 'drug_batch':
+        return notes ? notes.replace(/^Invoice\s+/i, '') : null;
+      default:
+        return null;
+    }
+  };
 }
 
 const stockSum = (agg: any) => Number(agg?._sum?.quantityInStock ?? 0);
@@ -303,10 +638,11 @@ const stockSum = (agg: any) => Number(agg?._sum?.quantityInStock ?? 0);
  * construction, rather than a separately-derived figure that drifted.
  *
  * Movements are only logged from the day this shipped. For any part of the
- * period before the first logged row, receipts, dispenses and returns are
- * rebuilt from their source documents and flagged `reconstructed`; transfers
- * and adjustments from that era cannot be itemised, so their effect sits in the
- * opening balance, and `summary.reconstructedBefore` says so.
+ * period before the first logged row, receipts, dispenses, returns are
+ * rebuilt from their source documents and flagged `reconstructed` (ADMIN-349:
+ * drug transfers too, from the transfer record); adjustments from that era
+ * cannot be itemised, so their effect sits in the opening balance, and
+ * `summary.reconstructedBefore` says so.
  */
 export async function buildStockLedger(
   tenantId: string,
@@ -362,7 +698,7 @@ export async function buildStockLedger(
   const performerIds = [
     ...new Set(movesList.map((m) => m.performedBy).filter((v): v is string => !!v)),
   ];
-  const [batchRows, saleBills, performers] = await Promise.all([
+  const [batchRows, saleBills, performers, docNumber] = await Promise.all([
     batchIds.length
       ? prisma.drugBatch.findMany({
           where: { tenantId, id: { in: batchIds } },
@@ -384,6 +720,7 @@ export async function buildStockLedger(
           select: { id: true, firstName: true, lastName: true },
         })
       : Promise.resolve([]),
+    documentNumbersFor(tenantId, movesList),
   ]);
   const batchById = new Map((batchRows as any[]).map((b) => [b.id, b]));
   const billById = new Map((saleBills as any[]).map((b) => [b.id, b]));
@@ -419,76 +756,35 @@ export async function buildStockLedger(
       party,
       by: m.performedBy ? performerById.get(m.performedBy) ?? null : null,
       referenceId: m.referenceId ?? m.id,
+      documentNumber: docNumber(m),
       balance: null,
       reconstructed: false,
     };
   });
 
   // ── Rebuilt rows, for whatever part of the window predates the log ──
+  // ADMIN-349: shared with Detailed Analysis and Stock Out (rebuildPreLogMovements),
+  // and now carrying the bill / transfer number and pre-log drug transfers.
   let netAfterRebuilt = 0;
   const rebuildTo = trackedSince ?? new Date();
   const rebuilding = rebuildTo > fromDate;
   if (rebuilding) {
-    const window = { gte: fromDate, lt: rebuildTo };
-    const batchDrugFilter = query.drugId ? { drugBatch: { drugId: query.drugId } } : {};
-    const [batches, dispenses, returns] = await Promise.all([
-      prisma.drugBatch.findMany({
-        where: { tenantId, createdAt: window, ...drugFilter },
-        include: { drug: { select: { id: true, drugName: true, ...UNIT_SELECT } }, supplier: { select: { name: true } } },
-      }),
-      prisma.dispensingRecord.findMany({
-        where: { tenantId, cancelledAt: null, dispensedAt: window, ...batchDrugFilter },
-        include: {
-          drugBatch: { select: { batchNumber: true, drug: { select: { id: true, drugName: true, ...UNIT_SELECT } } } },
-          patient: { select: { firstName: true, lastName: true, mrn: true } },
-          dispenser: { select: { firstName: true, lastName: true } },
-        },
-      }),
-      prisma.drugReturn.findMany({
-        where: { tenantId, status: 'processed', createdAt: window, drugBatchId: { not: null }, ...batchDrugFilter },
-        include: {
-          drugBatch: { select: { batchNumber: true, drug: { select: { id: true, drugName: true, ...UNIT_SELECT } } } },
-          drug: { select: { id: true, drugName: true, ...UNIT_SELECT } },
-          supplier: { select: { name: true } },
-          processor: { select: { firstName: true, lastName: true } },
-        },
-      }),
-    ]);
-    const rebuilt: StockLedgerEntry[] = [
-      ...(batches as any[]).map((b): StockLedgerEntry => ({
-        id: `receipt-${b.id}`, date: b.createdAt, movementType: 'receipt',
-        drugId: b.drug?.id ?? b.drugId, drugName: b.drug?.drugName ?? 'Medication',
-        batchNumber: b.batchNumber, quantityIn: b.quantityReceived ?? 0, quantityOut: 0,
-        quantityText: qtyWords(b.quantityReceived ?? 0, b.drug), balanceText: null,
-        // A batch row records no receiving user.
-        party: b.supplier?.name ?? null, by: null, referenceId: b.id, balance: null, reconstructed: true,
-      })),
-      ...(dispenses as any[]).map((d): StockLedgerEntry => ({
-        id: `dispense-${d.id}`, date: d.dispensedAt, movementType: d.billId ? 'sale' : 'dispense',
-        drugId: d.drugBatch?.drug?.id ?? '', drugName: d.drugBatch?.drug?.drugName ?? 'Medication',
-        batchNumber: d.drugBatch?.batchNumber ?? '-', quantityIn: 0, quantityOut: d.quantityDispensed,
-        quantityText: qtyWords(d.quantityDispensed, d.drugBatch?.drug), balanceText: null,
-        party: d.patient ? `${fullName(d.patient)} (${d.patient.mrn})` : null,
-        by: d.dispenser ? fullName(d.dispenser) : null,
-        referenceId: d.id, balance: null, reconstructed: true,
-      })),
-      ...(returns as any[]).map((r): StockLedgerEntry => {
-        // A vendor return LEAVES stock; the old ledger listed it as an inflow.
-        const out = r.returnType === 'vendor_return';
-        return {
-          id: `return-${r.id}`, date: r.createdAt,
-          movementType: out ? 'vendor_return' : r.returnType === 'counter_return' ? 'counter_return' : 'patient_return',
-          drugId: r.drugBatch?.drug?.id ?? r.drug?.id ?? '',
-          drugName: r.drugBatch?.drug?.drugName ?? r.drug?.drugName ?? 'Medication',
-          batchNumber: r.drugBatch?.batchNumber ?? r.batchNumber ?? '-',
-          quantityIn: out ? 0 : r.quantity, quantityOut: out ? r.quantity : 0,
-          quantityText: qtyWords(r.quantity, r.drugBatch?.drug ?? r.drug), balanceText: null,
-          party: r.supplier?.name ?? null, by: r.processor ? fullName(r.processor) : null,
-          referenceId: r.id, balance: null, reconstructed: true,
-        };
-      }),
-    ];
-    for (const e of rebuilt) {
+    const rebuilt = await rebuildPreLogMovements(
+      tenantId,
+      { gte: fromDate, lt: rebuildTo },
+      query.drugId ? { drugIds: [query.drugId] } : {},
+    );
+    for (const r of rebuilt) {
+      const e: StockLedgerEntry = {
+        id: r.id, date: r.date, movementType: r.movementType,
+        drugId: r.drugId, drugName: r.drugName, batchNumber: r.batchNumber,
+        quantityIn: r.quantity > 0 ? r.quantity : 0, quantityOut: r.quantity < 0 ? -r.quantity : 0,
+        quantityText: qtyWords(r.quantity, r.drug), balanceText: null,
+        party: r.party, by: r.by,
+        // The source document's id, as before (a sale row used to point at its dispense).
+        referenceId: r.id.slice(r.id.indexOf('-') + 1),
+        documentNumber: r.documentNumber, balance: null, reconstructed: true,
+      };
       if (e.date > toDate) netAfterRebuilt += e.quantityIn - e.quantityOut;
       else entries.push(e);
     }
@@ -548,7 +844,7 @@ export async function buildStockLedger(
       saleableStock: liveStock - expiredOnHand,
       /** When the movement log starts; null until the first movement is written. */
       trackedSince: trackedSince ? trackedSince.toISOString() : null,
-      /** Rows before this are rebuilt from source documents (transfers/adjustments not itemised). */
+      /** Rows before this are rebuilt from source documents (adjustments not itemised). */
       reconstructedBefore: rebuilding ? rebuildTo.toISOString() : null,
     },
   };

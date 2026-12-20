@@ -8,7 +8,8 @@ import { sendResponse } from '../../shared/apiResponse';
 import type { AuthenticatedRequest } from '../../shared/types';
 import * as ranges from './lab-range-proposals.service';
 import { getPriceReview } from './lab-price-guard';
-import { getDuplicateGroups, previewRetire, retireDuplicate } from './lab-catalog-retire.service';
+import { previewRetire, retireDuplicate } from './lab-catalog-retire.service';
+import * as review from './lab-catalog-review.service';
 import { commitImport, previewImport } from './lab-catalog-import.service';
 
 const uuid = z.string().uuid();
@@ -102,6 +103,13 @@ const commitSchema = z.object({
   }),
 });
 const pendingSchema = z.object({ query: z.object({ testId: uuid.optional() }) });
+// ADMIN-369: answering catalogue review flags.
+const reviewReason = z.string().trim().min(5, 'Give a reason of at least 5 characters').max(500);
+const clearPlaceholdersSchema = z.object({ body: z.object({ testIds: z.array(uuid).min(1).max(500) }) });
+const distinctSchema = z.object({ body: z.object({ testIds: z.array(uuid).length(2), reason: reviewReason }) });
+const priceAckSchema = z.object({ body: z.object({ testId: uuid, panelId: uuid, reason: reviewReason }) });
+const rangeAckSchema = z.object({ body: z.object({ testId: uuid, parameterKey: key, reason: reviewReason }) });
+const ackIdSchema = z.object({ params: z.object({ id: uuid }) });
 
 const run =
   (message: string, fn: (req: AuthenticatedRequest) => Promise<unknown>) =>
@@ -178,7 +186,42 @@ labCatalogRoutes.post(
 
 labCatalogRoutes.get('/price-review', manage, run('Price review', (r) => getPriceReview(t(r))));
 
-labCatalogRoutes.get('/duplicates', supervise, run('Possible duplicates', (r) => getDuplicateGroups(t(r))));
+labCatalogRoutes.post(
+  '/price-review/acknowledge',
+  manage,
+  validate(priceAckSchema),
+  run('Price kept', (r) => review.acknowledgePrice(t(r), u(r), roles(r), r.body)),
+);
+
+labCatalogRoutes.get('/placeholders', manage, run('Placeholder text', (r) => review.getPlaceholderReview(t(r))));
+labCatalogRoutes.post(
+  '/placeholders/clear',
+  manage,
+  validate(clearPlaceholdersSchema),
+  run('Placeholder text cleared', (r) => review.clearPlaceholderText(t(r), u(r), roles(r), r.body.testIds)),
+);
+
+labCatalogRoutes.get('/range-review', manage, run('Ranges to review', (r) => review.getRangeReview(t(r))));
+labCatalogRoutes.post(
+  '/range-review/acknowledge',
+  manage,
+  validate(rangeAckSchema),
+  run('Range kept', (r) => review.acknowledgeRange(t(r), u(r), roles(r), r.body)),
+);
+labCatalogRoutes.post(
+  '/review-acks/:id/revoke',
+  manage,
+  validate(ackIdSchema),
+  run('Review answer withdrawn', (r) => review.revokeAck(t(r), u(r), roles(r), r.params.id as string)),
+);
+
+labCatalogRoutes.get('/duplicates', supervise, run('Possible duplicates', (r) => review.getDuplicatePairs(t(r))));
+labCatalogRoutes.post(
+  '/duplicates/distinct',
+  supervise,
+  validate(distinctSchema),
+  run('Marked as different tests', (r) => review.markDistinct(t(r), u(r), roles(r), r.body)),
+);
 labCatalogRoutes.get(
   '/tests/:testId/retire-preview',
   supervise,

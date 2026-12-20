@@ -50,13 +50,67 @@ beforeEach(() => {
 
 describe('classifyPayerOutstanding (gap 287)', () => {
   it('splits a payer outstanding into approved, awaiting and other — always adding back up', () => {
-    expect(classifyPayerOutstanding(800, [approvedClaim as never])).toEqual({ approvedReceivable: 800, awaitingDecision: 0, otherPayer: 0 });
-    expect(classifyPayerOutstanding(110, [awaitingClaim as never])).toEqual({ approvedReceivable: 0, awaitingDecision: 110, otherPayer: 0 });
+    expect(classifyPayerOutstanding(800, [approvedClaim as never])).toMatchObject({ approvedReceivable: 800, awaitingDecision: 0, otherPayer: 0, claimAboveBill: 0 });
+    expect(classifyPayerOutstanding(110, [awaitingClaim as never])).toMatchObject({ approvedReceivable: 0, awaitingDecision: 110, otherPayer: 0, claimAboveBill: 0 });
     // A settled claim owes nothing by Insurance's definition; the ledger balance shows as "other".
     const r = classifyPayerOutstanding(50, [{ status: 'settled', claimAmount: 500, approvedAmount: 500, paidAmount: 450 }]);
-    expect(r).toEqual({ approvedReceivable: 0, awaitingDecision: 0, otherPayer: 50 });
+    expect(r).toMatchObject({ approvedReceivable: 0, awaitingDecision: 0, otherPayer: 50 });
     // Void claims never count.
     expect(classifyPayerOutstanding(0, [{ status: 'cancelled', claimAmount: 900, approvedAmount: 900 }]).approvedReceivable).toBe(0);
+  });
+});
+
+describe('ADMIN-287 retest: other payer balance can never go negative', () => {
+  const add = (r: ReturnType<typeof classifyPayerOutstanding>) => r2(r.approvedReceivable + r.awaitingDecision + r.otherPayer);
+
+  it('counts a pending claim at the payer share, not the co-pay the patient pays', () => {
+    // ₹1,000 claimed, 20% co-pay: the payer row carries ₹800, and so does "awaiting".
+    const r = classifyPayerOutstanding(800, [{ status: 'submitted', claimAmount: 1000, coveredAmount: 800 } as never]);
+    expect(r).toMatchObject({ approvedReceivable: 0, awaitingDecision: 800, otherPayer: 0, claimAboveBill: 0 });
+  });
+
+  it('caps a claim larger than the bill and reports the excess apart', () => {
+    const r = classifyPayerOutstanding(1000, [{ status: 'approved', claimAmount: 1200, approvedAmount: 1200, paidAmount: 0 }]);
+    expect(r).toMatchObject({ approvedReceivable: 1000, awaitingDecision: 0, otherPayer: 0, approvedAboveBill: 200, claimAboveBill: 200 });
+    expect(add(r)).toBe(1000);
+  });
+
+  it('caps two live claims on one bill that together exceed it', () => {
+    const r = classifyPayerOutstanding(1000, [
+      { status: 'approved', claimAmount: 600, approvedAmount: 600, paidAmount: 0 },
+      { status: 'submitted', claimAmount: 600 },
+    ]);
+    expect(r).toMatchObject({ approvedReceivable: 600, awaitingDecision: 400, otherPayer: 0, approvedAboveBill: 0, claimAboveBill: 200 });
+    expect(add(r)).toBe(1000);
+  });
+
+  it('never returns a negative figure, whatever the claims say', () => {
+    for (const out of [0, 1, 99.99, 500, 1000]) {
+      const r = classifyPayerOutstanding(out, [
+        { status: 'approved', claimAmount: 900, approvedAmount: 900, paidAmount: 100 },
+        { status: 'under_review', claimAmount: 700, coveredAmount: 650 } as never,
+      ]);
+      expect(Math.min(r.approvedReceivable, r.awaitingDecision, r.otherPayer, r.claimAboveBill)).toBeGreaterThanOrEqual(0);
+      expect(add(r)).toBe(out);
+    }
+  });
+
+  it('names the approved claims whose bill is already closed, explaining the Insurance difference', async () => {
+    const closedClaim = {
+      id: 'c-closed', claimNumber: 'CLM-9', status: 'approved', claimAmount: 500, approvedAmount: 420,
+      paidAmount: 0, writtenOffAmount: 0,
+      bill: { id: 'b-9', billNumber: 'B-9', status: 'paid', patient: { firstName: 'Ravi', lastName: 'K', mrn: 'MRN9' } },
+    };
+    const openClaim = { ...approvedClaim, bill: { id: 'b-1', billNumber: 'B-1', status: 'pending', patient } };
+    vi.mocked(prisma.insuranceClaim.findMany).mockResolvedValue([openClaim, closedClaim] as never);
+
+    const { stats } = await getCreditSettlements(T, {});
+    expect(stats.insuranceOutstanding).toBe(1220);
+    expect(stats.insuranceOnClosedBills).toMatchObject({ count: 1, amount: 420 });
+    expect(stats.insuranceOnClosedBills.claims[0]).toMatchObject({ claimNumber: 'CLM-9', billNumber: 'B-9', billStatus: 'paid', outstanding: 420 });
+    // Insurance → Outstanding = approved receivable + approved above the bill + claims on closed bills.
+    expect(r2(stats.totalApprovedReceivable + stats.totalApprovedAboveBill + stats.insuranceOnClosedBills.amount))
+      .toBe(stats.insuranceOutstanding);
   });
 });
 
@@ -95,6 +149,7 @@ describe('Receivables approved vs awaiting decision (gap 287)', () => {
       ['approvedReceivable', stats.totalApprovedReceivable],
       ['awaitingDecision', stats.totalAwaitingDecision],
       ['patientOutstanding', stats.totalPatientOutstanding],
+      ['claimAboveBill', stats.totalClaimAboveBill],
     ];
     for (const [figure, headline] of cases) {
       const d = await getReceivableLines(T, { figure });

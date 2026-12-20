@@ -114,10 +114,11 @@ export function getRolePermissions(): Record<string, PermissionDef[]> {
       { module: 'imaging', action: 'read' }, { module: 'imaging', action: 'create' },
       { module: 'billing', action: 'read' }, { module: 'payments', action: 'read' },
       { module: 'forms', action: 'read' }, { module: 'forms', action: 'create' }, { module: 'forms', action: 'approve' },
-      // Surgeons raise and track their own OT bookings; scheduling a theatre
-      // stays with the OT/hospital admin.
+      // Doctors raise OT bookings and also run the theatre schedule, like the
+      // OT desk (`approve` covers approving and scheduling). Managing the
+      // theatres themselves stays with the hospital admin.
       { module: 'ot_requests', action: 'read' }, { module: 'ot_requests', action: 'create' },
-      { module: 'ot_requests', action: 'update' },
+      { module: 'ot_requests', action: 'update' }, { module: 'ot_requests', action: 'approve' },
     ],
 
     patient: [

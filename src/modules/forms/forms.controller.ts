@@ -151,6 +151,16 @@ export async function archiveHospitalForm(req: AuthenticatedRequest, res: Respon
   }
 }
 
+export async function setOtConsentForm(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId, roles } = ctx(req);
+    const data = await service.setOtConsentForm(tenantId, userId, roles, req.params.id as string, req.body.enabled);
+    sendResponse({ res, message: 'OT consent form updated', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function restoreHospitalForm(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
     const { tenantId, roles } = ctx(req);

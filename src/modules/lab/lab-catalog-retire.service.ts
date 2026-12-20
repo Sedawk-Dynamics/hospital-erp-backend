@@ -3,7 +3,6 @@
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/appError';
 import { writeAudit } from '../../shared/audit';
-import { findCatalogIssues } from './lab-catalog-quality';
 import { buildSearchTokens, normaliseAliases } from './lab-templates.service';
 import { formatRange, liveRanges, normaliseUnit, paramRange, rangeNameKey, rawParams } from './lab-range';
 import type { ParameterSpec } from './lab.validation';
@@ -141,7 +140,7 @@ async function findReferences(tenantId: string, test: Awaited<ReturnType<typeof 
   };
 }
 
-const brief = (t: Awaited<ReturnType<typeof load>>) => ({
+export const brief = (t: Awaited<ReturnType<typeof load>>) => ({
   id: t.id,
   testName: t.testName,
   testCode: t.testCode,
@@ -245,13 +244,4 @@ export async function retireDuplicate(
     newValues: { isActive: false, replacedByTestId: keep.id, differences, openOrderItems: references.openOrderItems },
   });
   return { retiredId: retire.id, keptId: keep.id, differences, references };
-}
-
-/** Groups of active tests with near-identical names. */
-export async function getDuplicateGroups(tenantId: string) {
-  const rows = await prisma.labTestCatalog.findMany({ where: { tenantId, isActive: true }, select: SELECT });
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  return findCatalogIssues(rows)
-    .filter((i) => i.kind === 'duplicate_name')
-    .map((i) => ({ message: i.message, tests: i.testIds.map((id) => brief(byId.get(id)!)) }));
 }

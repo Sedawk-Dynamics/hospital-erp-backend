@@ -37,13 +37,15 @@ export const FORM_FIELD_TYPES = [
   // been going on, a reading and the moment it was taken.
   'text_duration',
   'number_date',
+  // Drawn on screen with a finger, pen or mouse; stored as a PNG data URL.
+  'signature',
   'section',
   'divider',
 ] as const;
 
 export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
-const widthSchema = z.enum(['full', 'half', 'third']).default('full');
+const widthSchema = z.enum(['full', 'half', 'third', 'quarter']).default('full');
 
 /**
  * Patient attributes a field can be prefilled from when the form is launched
@@ -74,7 +76,8 @@ const baseField = z.object({
     .max(60)
     .regex(/^[a-z][a-z0-9_]*$/, 'Field key must be snake_case starting with a letter'),
   label: z.string().min(1).max(200),
-  helpText: z.string().max(500).optional().nullable(),
+  // Long enough for the paragraphs of a consent form, which sit under a section.
+  helpText: z.string().max(5000).optional().nullable(),
   required: z.boolean().default(false),
   width: widthSchema,
   // Prefill this field from the patient the form is opened under. The value is
@@ -209,6 +212,10 @@ const numberDateField = baseField.extend({
   dateLabel: z.string().max(60).optional().nullable(),
 });
 
+const signatureField = baseField.extend({
+  type: z.literal('signature'),
+});
+
 // Section + divider are layout-only; nothing in the submission data refers
 // to them, but the renderer needs them in order so we keep them in the
 // `fields` array. Required is forced to false.
@@ -236,6 +243,7 @@ export const formFieldSchema = z.discriminatedUnion('type', [
   yesnoField,
   textDurationField,
   numberDateField,
+  signatureField,
   sectionField,
   dividerField,
 ]);
@@ -352,6 +360,11 @@ export const cloneTemplateSchema = z.object({
       name: z.string().min(1).max(150).optional(),
     })
     .default({}),
+});
+
+export const setOtConsentFormSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z.object({ enabled: z.boolean() }),
 });
 
 export const archiveFormSchema = z.object({

@@ -20,6 +20,7 @@ import {
   listHospitalFormsQuerySchema,
   cloneTemplateSchema,
   archiveFormSchema,
+  setOtConsentFormSchema,
   createSubmissionSchema,
   listSubmissionsQuerySchema,
   submissionsSummaryQuerySchema,
@@ -167,6 +168,15 @@ formsRoutes.post(
   requirePermission('forms', 'update'),
   validate(hospitalFormIdParam),
   controller.discardHospitalFormDraft,
+);
+
+// Marks the one form doctors use for OT consent.
+formsRoutes.put(
+  '/:id/ot-consent',
+  authenticate,
+  requirePermission('forms', 'update'),
+  validate(setOtConsentFormSchema),
+  controller.setOtConsentForm,
 );
 
 formsRoutes.post(

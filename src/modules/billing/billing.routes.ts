@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/authenticate';
 import { requirePermission, requireRoles } from '../../middleware/authorize';
 import { validate } from '../../middleware/validate';
 import { sendResponse } from '../../shared/apiResponse';
+import { OT_BILLING_ROLES } from '../compliance/ot-rules';
 import { GST_REGISTRATION_ROLES } from '../hospital-settings/hospital-settings.routes';
 import { setBillBuyer, setBillSupplyType } from './billing.buyer.service';
 import { approveRadiologyDiagnostic } from './billing.service';
@@ -160,6 +161,7 @@ billingRoutes.get(
 billingRoutes.post(
   '/ot/:otRequestId/bill',
   authenticate,
+  requireRoles(...OT_BILLING_ROLES),
   requirePermission('billing', 'create'),
   validate(billOtRequestSchema),
   controller.billOtRequest,

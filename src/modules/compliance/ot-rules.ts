@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
@@ -78,6 +79,11 @@ export function dateKey(value: Date | string | null | undefined): string | null 
 /** Today's (or `now`'s) calendar date in IST. */
 export function istTodayKey(now: Date = new Date()): string {
   return now.toLocaleDateString('en-CA', { timeZone: IST_TIMEZONE });
+}
+
+/** Minutes since midnight in IST. */
+export function istMinutesNow(now: Date = new Date()): number {
+  return hhmmToMin(now.toLocaleTimeString('en-GB', { timeZone: IST_TIMEZONE, hourCycle: 'h23' })) ?? 0;
 }
 
 /** True when the surgery's scheduled day is still in the future (IST). */
@@ -176,6 +182,62 @@ export function doctorAvailabilityProblems(
   return problems;
 }
 
+// ── Room availability (working hours + blocked time) ────────────────────────
+
+/** One weekday of a room's working hours. `day` 0 = Sunday. */
+export interface RoomDayHours {
+  day: number;
+  open: boolean;
+  start: string;
+  end: string;
+}
+
+export interface RoomBlockWindow {
+  startTime: string | null;
+  endTime: string | null;
+  reason: string;
+}
+
+/** Why a room cannot be used on this day/window, or [] when it can. */
+export function roomAvailabilityProblems(
+  room: { name: string; status?: string | null; weeklyHours?: unknown },
+  dayKey: string,
+  window: MinuteWindow | null,
+  blocks: RoomBlockWindow[],
+): string[] {
+  const problems: string[] = [];
+  const day = displayDate(dayKey);
+
+  if (room.status === 'maintenance') problems.push(`${room.name} is under maintenance.`);
+
+  const hours = Array.isArray(room.weeklyHours) ? (room.weeklyHours as RoomDayHours[]) : [];
+  const weekday = new Date(`${dayKey}T00:00:00Z`).getUTCDay();
+  const today = hours.find((h) => h.day === weekday);
+  if (today && !today.open) {
+    problems.push(`${room.name} is closed on ${DAY_NAMES[weekday]}s (${day}).`);
+  } else if (today && window) {
+    const open = hhmmToMin(today.start);
+    // 23:59 means "until midnight", so a late case may run past it.
+    const close = today.end === '23:59' ? Infinity : hhmmToMin(today.end);
+    if (open != null && close != null && (window.start < open || window.end > close)) {
+      problems.push(
+        `${minToHhmm(window.start)}–${minToHhmm(window.end)} is outside ${room.name}'s working hours on ${day} (${today.start}–${today.end}).`,
+      );
+    }
+  }
+
+  for (const b of blocks) {
+    const start = hhmmToMin(b.startTime);
+    const end = hhmmToMin(b.endTime);
+    if (start == null || end == null) {
+      problems.push(`${room.name} is blocked all day on ${day}: ${b.reason}.`);
+    } else if (!window || windowsOverlap(window, { start, end })) {
+      problems.push(`${room.name} is blocked ${b.startTime}–${b.endTime} on ${day}: ${b.reason}.`);
+    }
+  }
+  return problems;
+}
+
 // ── Theatre master ──────────────────────────────────────────────────────────
 
 /**
@@ -202,12 +264,25 @@ export async function requireTheatre(tenantId: string, otId: string | null | und
   return ot;
 }
 
-async function schedulingDefaults(tenantId: string) {
-  const s = await prisma.otSchedulingSetting.findUnique({ where: { tenantId } });
+/**
+ * Where the clash check reads from. Inside a booking transaction it must be that
+ * transaction: a second connection would wait on the pool while holding the lock.
+ */
+type Db = Prisma.TransactionClient;
+
+export async function schedulingDefaults(tenantId: string, db: Db = prisma) {
+  const s = await db.otSchedulingSetting.findUnique({ where: { tenantId } });
   return {
     defaultDurationMinutes: s?.defaultDurationMinutes ?? 60,
     bufferMinutes: s?.bufferMinutes ?? 0,
   };
+}
+
+/** One surgery cannot have the same doctor operating and giving anaesthesia. */
+export function assertDifferentDoctors(surgeonId?: string | null, anaesthetistId?: string | null): void {
+  if (surgeonId && surgeonId === anaesthetistId) {
+    throw AppError.badRequest('The surgeon and the anaesthetist must be two different doctors.', 'OT_SAME_DOCTOR');
+  }
 }
 
 // ── Clash checks (gap 351) ──────────────────────────────────────────────────
@@ -226,24 +301,41 @@ export interface OtSlotCandidate {
   patientId: string;
 }
 
-export type OtConflictKind = 'theatre' | 'surgeon' | 'anaesthetist' | 'patient' | 'doctor_availability';
+export type OtConflictKind =
+  | 'theatre'
+  | 'theatre_closed'
+  | 'surgeon'
+  | 'anaesthetist'
+  | 'patient'
+  | 'doctor_availability';
+
+/**
+ * Who may book over a clash:
+ *   anyone    — a warning. Shift hours are the doctor's OPD hours, and surgeons
+ *               routinely operate outside them.
+ *   emergency — the room or person is busy; only an emergency, with a reason.
+ *   never     — an operation is running in that room right now, or another
+ *               emergency holds it.
+ */
+export type OtOverride = 'anyone' | 'emergency' | 'never';
 
 export interface OtConflict {
   kind: OtConflictKind;
+  override: OtOverride;
   message: string;
   otRequestId?: string;
 }
 
-async function doctorDayFacts(doctorId: string, dayKey: string): Promise<DoctorDayFacts> {
+async function doctorDayFacts(doctorId: string, dayKey: string, db: Db): Promise<DoctorDayFacts> {
   const target = new Date(`${dayKey}T00:00:00.000Z`);
   const weekday = target.getUTCDay();
   const [weekly, override, leaves] = await Promise.all([
-    prisma.doctorSchedule.findMany({ where: { doctorId, isActive: true } }),
-    prisma.doctorScheduleOverride.findUnique({
+    db.doctorSchedule.findMany({ where: { doctorId, isActive: true } }),
+    db.doctorScheduleOverride.findUnique({
       where: { doctorId_date: { doctorId, date: target } },
       include: { shifts: true },
     }),
-    prisma.doctorLeave.findMany({
+    db.doctorLeave.findMany({
       where: {
         doctorId,
         status: 'approved',
@@ -281,12 +373,16 @@ async function doctorDayFacts(doctorId: string, dayKey: string): Promise<DoctorD
 /**
  * Every clash for a proposed slot: same theatre (widened by the turnover
  * buffer), same surgeon or anaesthetist in two places, the same patient twice,
- * and the surgeon's roster / approved leave.
+ * the room's working hours and blocked time, and the doctors' roster / leave.
  */
-export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Promise<OtConflict[]> {
+export async function findOtConflicts(
+  tenantId: string,
+  c: OtSlotCandidate,
+  db: Db = prisma,
+): Promise<OtConflict[]> {
   const dayKey = dateKey(c.date);
   if (!dayKey) return [];
-  const { defaultDurationMinutes, bufferMinutes } = await schedulingDefaults(tenantId);
+  const { defaultDurationMinutes, bufferMinutes } = await schedulingDefaults(tenantId, db);
   const window = caseWindow(c, defaultDurationMinutes);
   const conflicts: OtConflict[] = [];
 
@@ -298,16 +394,34 @@ export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Pro
   }
 
   const day = new Date(`${dayKey}T00:00:00.000Z`);
-  const others = await prisma.otRequest.findMany({
+  const onThisDay = { scheduledDate: day, status: { in: [...OT_ACTIVE_STATUSES] } };
+  // An operation running now counts for today whatever day it was booked for:
+  // it may have started early, or late last night.
+  const now = new Date();
+  const isToday = dayKey === istTodayKey(now);
+  const others = await db.otRequest.findMany({
     where: {
       tenantId,
-      scheduledDate: day,
-      status: { in: [...OT_ACTIVE_STATUSES] },
+      ...(isToday
+        ? {
+            AND: [
+              {
+                OR: [
+                  onThisDay,
+                  { status: 'in_progress', actualStartTime: { gte: new Date(now.getTime() - 24 * 60 * 60_000) } },
+                ],
+              },
+            ],
+          }
+        : onThisDay),
       ...(c.excludeId ? { id: { not: c.excludeId } } : {}),
       OR: or,
     },
     select: {
       id: true,
+      status: true,
+      urgency: true,
+      actualStartTime: true,
       procedureName: true,
       patientId: true,
       otId: true,
@@ -322,13 +436,22 @@ export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Pro
     },
   });
 
-  const peopleNames = await doctorNames(people);
+  const peopleNames = await doctorNames(people, db);
 
   for (const o of others ?? []) {
-    const ow = caseWindow(
+    const planned = caseWindow(
       { startTime: o.scheduledStartTime, endTime: o.scheduledEndTime, durationMinutes: o.durationMinutes },
       defaultDurationMinutes,
     );
+    let ow = planned;
+    if (isToday && o.status === 'in_progress' && o.actualStartTime) {
+      // It holds the room from its real start until at least this minute, even
+      // when it runs past the planned end.
+      const minute = istMinutesNow(now);
+      const start = minute - Math.floor((now.getTime() - o.actualStartTime.getTime()) / 60_000);
+      const length = planned ? planned.end - planned.start : (o.durationMinutes ?? defaultDurationMinutes);
+      ow = { start, end: Math.max(start + length, minute + 1) };
+    }
     // A case with no start time holds the whole day as far as we can tell.
     const span = ow ? `${minToHhmm(ow.start)}–${minToHhmm(ow.end)}` : 'on this day (no start time)';
     const who = fullName(o.patient) || 'another patient';
@@ -338,15 +461,23 @@ export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Pro
     if (c.otId && o.otId === c.otId && clashes(bufferMinutes)) {
       conflicts.push({
         kind: 'theatre',
+        override: o.status === 'in_progress' || o.urgency === 'emergency' ? 'never' : 'emergency',
         otRequestId: o.id,
         message:
           `${theatre} is already booked ${span} for ${o.procedureName} (${who})` +
+          (o.status === 'in_progress'
+            ? ' — the operation is running now'
+            : o.urgency === 'emergency'
+              ? ' — it is also an emergency'
+              : '') +
           (bufferMinutes > 0 ? `, including the ${bufferMinutes}-min turnover buffer.` : '.'),
       });
     }
     if (o.patientId === c.patientId && clashes(0)) {
       conflicts.push({
         kind: 'patient',
+        // A second emergency for the same patient is a double booking.
+        override: o.urgency === 'emergency' ? 'never' : 'emergency',
         otRequestId: o.id,
         message: `This patient already has ${o.procedureName} booked ${span} in ${theatre}.`,
       });
@@ -356,6 +487,7 @@ export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Pro
       if ((oSurgeon === p || o.anaesthetistId === p) && clashes(0)) {
         conflicts.push({
           kind: p === c.surgeonId ? 'surgeon' : 'anaesthetist',
+          override: 'emergency',
           otRequestId: o.id,
           message: `${peopleNames.get(p) ?? 'The doctor'} is already in ${o.procedureName} (${who}) ${span} in ${theatre}.`,
         });
@@ -363,20 +495,52 @@ export async function findOtConflicts(tenantId: string, c: OtSlotCandidate): Pro
     }
   }
 
+  if (c.otId) {
+    const [room, blocks] = await Promise.all([
+      db.operatingTheater.findFirst({
+        where: { id: c.otId, tenantId },
+        select: { name: true, status: true, weeklyHours: true },
+      }),
+      db.otRoomBlock.findMany({
+        where: { tenantId, otId: c.otId, removedAt: null, startDate: { lte: day }, endDate: { gte: day } },
+        select: { startTime: true, endTime: true, reason: true },
+      }),
+    ]);
+    if (room) {
+      for (const message of roomAvailabilityProblems(room, dayKey, window, blocks ?? [])) {
+        conflicts.push({ kind: 'theatre_closed', override: 'emergency', message });
+      }
+    }
+  }
+
   for (const p of people) {
-    const facts = await doctorDayFacts(p, dayKey);
-    for (const message of doctorAvailabilityProblems(peopleNames.get(p) ?? 'The doctor', dayKey, window, facts)) {
-      conflicts.push({ kind: 'doctor_availability', message });
+    const facts = await doctorDayFacts(p, dayKey, db);
+    const label = peopleNames.get(p) ?? 'The doctor';
+    // Leave and a marked day off are real absences; the rest is OPD hours.
+    const away = new Set(
+      doctorAvailabilityProblems(label, dayKey, window, {
+        leaves: facts.leaves,
+        hasWeeklySchedule: false,
+        weeklyShifts: [],
+        override: facts.override?.isDayOff ? facts.override : null,
+      }),
+    );
+    for (const message of doctorAvailabilityProblems(label, dayKey, window, facts)) {
+      conflicts.push({
+        kind: 'doctor_availability',
+        override: away.has(message) ? 'emergency' : 'anyone',
+        message,
+      });
     }
   }
 
   return conflicts;
 }
 
-async function doctorNames(ids: string[]): Promise<Map<string, string>> {
+async function doctorNames(ids: string[], db: Db): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (!ids.length) return out;
-  const rows = await prisma.doctorProfile.findMany({
+  const rows = await db.doctorProfile.findMany({
     where: { id: { in: ids } },
     select: { id: true, user: { select: { firstName: true, lastName: true } } },
   });
@@ -388,19 +552,28 @@ async function doctorNames(ids: string[]): Promise<Map<string, string>> {
 }
 
 /**
- * Block a clashing booking with a 409 that lists every conflict, unless the
- * caller confirmed the override (gap 351). Overrides are logged.
+ * Block a clashing booking with a 409 that lists every conflict (gap 351). What
+ * may be booked over depends on the clash — see OtOverride — and
+ * `details.canOverride` tells the screen whether to offer it at all.
  */
 export async function assertNoOtConflicts(
   tenantId: string,
   c: OtSlotCandidate,
-  opts: { override?: boolean; userId: string },
+  opts: { override?: boolean; overrideReason?: string; emergency?: boolean; userId: string },
+  db: Db = prisma,
 ): Promise<OtConflict[]> {
-  const conflicts = await findOtConflicts(tenantId, c);
+  const conflicts = await findOtConflicts(tenantId, c, db);
   if (!conflicts.length) return conflicts;
-  if (opts.override) {
+  const canOverride = conflicts.every(
+    (x) => x.override === 'anyone' || (x.override === 'emergency' && !!opts.emergency),
+  );
+  const reasonRequired = conflicts.some((x) => x.override !== 'anyone');
+  if (opts.override && canOverride) {
+    if (reasonRequired && !opts.overrideReason?.trim()) {
+      throw AppError.badRequest('Give a reason for taking a busy slot for this emergency.', 'OT_OVERRIDE_REASON');
+    }
     logger.warn(
-      { tenantId, otRequestId: c.excludeId, userId: opts.userId, conflicts },
+      { tenantId, otRequestId: c.excludeId, userId: opts.userId, reason: opts.overrideReason, conflicts },
       'OT booking saved over scheduling conflicts (confirmed override)',
     );
     return conflicts;
@@ -410,7 +583,7 @@ export async function assertNoOtConflicts(
       ? `Scheduling conflict: ${conflicts[0].message}`
       : `${conflicts.length} scheduling conflicts: ${conflicts.map((x) => x.message).join(' ')}`,
     'OT_CONFLICT',
-    { conflicts },
+    { conflicts, canOverride, reasonRequired },
   );
 }
 
@@ -458,6 +631,13 @@ export interface OtChargeQuote {
   /** An explicit ₹0 price — posted as a labelled no-charge line. */
   noCharge: boolean;
 }
+
+/**
+ * Who may put a surgery's cost on a bill, or change it: the front desk and
+ * those who run the hospital. Doctors run the theatre, not its billing.
+ */
+export const OT_BILLING_ROLES = ['front_desk', 'admin', 'hospital_manager', 'super_admin'];
+export const canBillOt = (roles: string[] | undefined) => (roles ?? []).some((r) => OT_BILLING_ROLES.includes(r));
 
 /** Every BillItem.referenceType an OT case's charge lines can carry. */
 export const OT_CHARGE_REFERENCE_TYPES = [
@@ -573,7 +753,7 @@ const TARIFF_PRICING_SELECT = {
 } as const;
 
 /**
- * The price that will be posted when the surgery completes, or null when none
+ * The price offered when the front desk or admin adds the cost, or null when none
  * is configured. Only real configured prices: the charge set on the surgery,
  * its linked tariff, or the one active surgery/procedure tariff whose name is
  * exactly the procedure. Nothing is guessed (gap 352). See the precedence above.
@@ -634,8 +814,7 @@ export async function resolveOtCharge(
 }
 
 export const NO_OT_PRICE_MESSAGE =
-  'No OT price is configured for this procedure or theater, so nothing will be billed. ' +
-  'Set the charge in OT Billing Transactions (or a surgery tariff with this procedure name) to bill it.';
+  'The price list has no surgery with this name. The front desk or hospital admin chooses the price when they add the cost to the bill.';
 
 export interface PostedOtCharge {
   amount: number;

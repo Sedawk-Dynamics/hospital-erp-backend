@@ -3,7 +3,7 @@ import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
 import { getPaginationParams } from '../../shared/pagination';
-import { formatDateIST } from '../../shared/date.utils';
+import { formatDateIST, formatIST } from '../../shared/date.utils';
 import { sendDischargeSummaryPublishedEmail } from '../../services/email.service';
 import type { DischargeDocument, DischargeVitalRow } from './discharge-summary-pdf';
 import { dischargeAttestation, withProfileContact } from './discharge-summary-pdf';
@@ -367,8 +367,9 @@ async function buildSummaryFields(
     `Patient: ${fullName(p)} (MRN: ${p.mrn})`,
     `${age !== null ? `Age: ${age}` : ''}${p.gender ? ` | Gender: ${p.gender}` : ''}${p.bloodGroup ? ` | Blood Group: ${p.bloodGroup}` : ''}`.trim(),
     p.phone ? `Phone: ${p.phone}` : '',
-    `Admitted: ${admission.admissionDate ? new Date(admission.admissionDate).toLocaleDateString('en-IN') : '—'}`,
-    `Discharged: ${admission.dischargeDate ? new Date(admission.dischargeDate).toLocaleDateString('en-IN') : '—'}`,
+    // ADMIN-342: India time with the time of day — the server's own zone (UTC) shifted the date.
+    `Admitted: ${admission.admissionDate ? formatIST(admission.admissionDate) : '—'}`,
+    `Discharged: ${admission.dischargeDate ? formatIST(admission.dischargeDate) : '—'}`,
     `Attending: ${doctorFullName}${treatingDoctor?.specialization ? ` (${treatingDoctor.specialization})` : ''}`,
   ].filter(Boolean);
   const headerSummary = headerLines.join('\n');

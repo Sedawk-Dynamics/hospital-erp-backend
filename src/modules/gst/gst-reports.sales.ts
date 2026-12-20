@@ -55,6 +55,8 @@ export interface SalesLine {
   /** OP / IP — an admitted patient's supply follows different rules. */
   patientType: 'ip' | 'op';
   recipientGstin: string | null;
+  /** The buyer's registered name; on a B2B invoice it is not the patient's. */
+  recipientLegalName: string | null;
   placeOfSupplyStateCode: string | null;
   isInterState: boolean;
   itemId: string;
@@ -153,7 +155,7 @@ export async function getSalesRegister(
     select: {
       id: true, billNumber: true, invoiceNumber: true, gstDocumentType: true,
       billDate: true, status: true, financialYear: true, admissionId: true, encounterType: true,
-      recipientGstin: true, placeOfSupplyStateCode: true, isInterState: true, supplierStateCode: true,
+      recipientGstin: true, recipientLegalName: true, placeOfSupplyStateCode: true, isInterState: true, supplierStateCode: true,
       patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
       generator: { select: { firstName: true, lastName: true } },
       billItems: {
@@ -196,6 +198,7 @@ export async function getSalesRegister(
         // becoming the admission's running bill (gap item 267).
         patientType: (b.encounterType === 'ip' || b.encounterType === 'op' ? b.encounterType : b.admissionId ? 'ip' : 'op') as 'ip' | 'op',
         recipientGstin: b.recipientGstin,
+        recipientLegalName: b.recipientLegalName ?? null,
         // #265: a document with no place of supply stamped (a counter sale, an
         // older consultation) was supplied at the hospital. Every report below
         // folds this one value, so none of them can answer differently.
@@ -462,6 +465,7 @@ export async function getB2bRegister(tenantId: string, query: SalesReportQuery =
       documentType: f.documentType,
       billDate: f.billDate,
       recipientGstin: f.recipientGstin,
+      recipientLegalName: f.recipientLegalName,
       placeOfSupplyStateCode: f.placeOfSupplyStateCode,
       isInterState: f.isInterState,
       patientName: f.patientName,

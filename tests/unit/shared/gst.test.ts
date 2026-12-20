@@ -5,6 +5,7 @@ import {
   roundOffPharmacyTotal,
   splitTax,
   computeLineTax,
+  equaliseHalves,
   scaleInclusiveTax,
   resolveDocumentType,
   checkGstin,
@@ -408,5 +409,50 @@ describe('computeLineTax — equal CGST and SGST (gap item 312)', () => {
       unitPrice: 228.6, quantity: 1, ratePercent: 5, treatment: 'taxable', taxInclusive: false, interState: true,
     });
     expect(l).toMatchObject({ cgst: 0, sgst: 0, igst: l.taxAmount });
+  });
+});
+
+// Gap item 312 (retest): a draft line saved before the rule above.
+describe('equaliseHalves', () => {
+  const odd = { cgst: 0.03, sgst: 0.02, igst: 0, ratePercent: 5, taxableValue: 1.1, totalAmount: 1.15, taxInclusive: true };
+
+  it('gives the same money a fresh line gets, for every old odd-paisa price', () => {
+    let seen = 0;
+    for (const ratePercent of [5, 18]) {
+      for (const taxInclusive of [true, false]) {
+        for (let paise = 1; paise <= 4000; paise += 1) {
+          const unitPrice = paise / 100;
+          const taxable = taxInclusive ? r2(unitPrice / (1 + ratePercent / 100)) : unitPrice;
+          const tax = taxInclusive ? r2(unitPrice - taxable) : r2((unitPrice * ratePercent) / 100);
+          const old = splitTax(tax, false);
+          const fixed = equaliseHalves({
+            ...old, ratePercent, taxableValue: taxable, totalAmount: r2(taxable + tax), taxInclusive,
+          });
+          if (old.cgst === old.sgst) { expect(fixed).toBeNull(); continue; }
+          seen += 1;
+          const fresh = computeLineTax({ unitPrice, quantity: 1, ratePercent, treatment: 'taxable', taxInclusive });
+          expect(fixed).toEqual({
+            cgst: fresh.cgst, sgst: fresh.sgst, taxAmount: fresh.taxAmount,
+            taxableValue: fresh.taxableValue, totalAmount: fresh.totalAmount,
+          });
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(1000);
+  });
+
+  it('keeps the price of an MRP line, and mirrors it on a return', () => {
+    const sale = equaliseHalves(odd)!;
+    expect(sale.totalAmount).toBe(1.15);
+    expect(sale.cgst).toBe(sale.sgst);
+    const back = equaliseHalves({ ...odd, cgst: -0.03, sgst: -0.02, taxableValue: -1.1, totalAmount: -1.15 })!;
+    for (const k of Object.keys(sale) as Array<keyof typeof sale>) expect(back[k] + sale[k]).toBe(0);
+  });
+
+  it('leaves equal, IGST, untaxed and really different lines alone', () => {
+    expect(equaliseHalves({ ...odd, sgst: 0.03 })).toBeNull();
+    expect(equaliseHalves({ ...odd, cgst: 0, sgst: 0, igst: 0.05 })).toBeNull();
+    expect(equaliseHalves({ ...odd, ratePercent: 0 })).toBeNull();
+    expect(equaliseHalves({ ...odd, cgst: 5, sgst: 3 })).toBeNull();
   });
 });

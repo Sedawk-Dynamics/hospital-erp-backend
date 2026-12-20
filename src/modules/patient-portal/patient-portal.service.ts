@@ -1,3 +1,5 @@
+import { getPortalConsent, listPortalConsents, recordPortalConsent } from '../compliance/ot-consent.service';
+import type { RecordOtConsentInput } from '../compliance/compliance.validation';
 import crypto from 'crypto';
 import { prisma } from '../../config/database';
 import { taxResolverFor, billItemTaxFields } from '../gst/gst-resolver.service';
@@ -1717,6 +1719,25 @@ export async function getPatientAdmissionDetail(userId: string, email: string, a
     },
     dischargeSummaryId: a.dischargeSummary?.status === 'published' ? a.dischargeSummary.id : null,
   };
+}
+
+// ── Surgery consent — the patient reads and signs it here ──
+
+export async function getMySurgeryConsents(userId: string, email: string, profileId?: string) {
+  return listPortalConsents(await resolvePatientIds(userId, email, undefined, profileId));
+}
+
+export async function getMySurgeryConsent(userId: string, email: string, otRequestId: string) {
+  return getPortalConsent(await resolvePatientIds(userId, email), otRequestId);
+}
+
+export async function signMySurgeryConsent(
+  userId: string,
+  email: string,
+  otRequestId: string,
+  input: RecordOtConsentInput,
+) {
+  return recordPortalConsent(await resolvePatientIds(userId, email), userId, otRequestId, input);
 }
 
 export async function getPatientDrugHistory(

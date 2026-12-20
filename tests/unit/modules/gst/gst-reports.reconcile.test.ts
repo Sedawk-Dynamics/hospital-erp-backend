@@ -180,7 +180,9 @@ describe('reconcileGstr2b (B-5)', () => {
     seed([batch()], null);
     const r = await reconcileGstr2b(TENANT, PERIOD);
     expect(r.statement).toBeNull();
-    expect(r.notes[0]).toMatch(/No GSTR-2B has been imported for 092026/);
+    // Gap 310: a person reads the month, never the portal's MMYYYY code.
+    expect(r.notes[0]).toMatch(/No GSTR-2B has been imported for Sep 2026\./);
+    expect(r.notes.join(' ')).not.toMatch(/\b(0[1-9]|1[0-2])20\d{2}\b/);
     expect(r.totals.inBooksOnly.count).toBe(1);
   });
 

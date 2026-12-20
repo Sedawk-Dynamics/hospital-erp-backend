@@ -80,6 +80,9 @@ function asFormSchema(raw: unknown): FormSchemaJson {
   return formSchemaShape.parse(raw);
 }
 
+/** A drawn signature is a few KB; this stops a photo being passed off as one. */
+const MAX_SIGNATURE_LENGTH = 300_000;
+
 function coerceFieldValue(field: FormField, raw: unknown): unknown {
   if (raw === undefined || raw === null || raw === '') {
     if (field.required) {
@@ -221,6 +224,13 @@ function coerceFieldValue(field: FormField, raw: unknown): unknown {
       }
       return { value, date };
     }
+    case 'signature': {
+      const s = String(raw);
+      if (s.length > MAX_SIGNATURE_LENGTH || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(s)) {
+        throw AppError.badRequest(`Field "${field.label}" must be a signature drawn on screen`);
+      }
+      return s;
+    }
     case 'section':
     case 'divider':
       return null; // layout-only; never persisted
@@ -238,6 +248,49 @@ function validateAndNormalizeSubmissionData(
     out[field.key] = coerceFieldValue(field, raw[field.key]);
   }
   return out;
+}
+
+/**
+ * Answers on an OT consent form. Agreeing needs every required field, and a
+ * required checkbox ("I have understood the risks") must actually be ticked. A
+ * patient who refuses owes us no answers, so nothing is required then.
+ */
+export function normalizeConsentData(
+  rawSchema: unknown,
+  raw: Record<string, unknown>,
+  agreed: boolean,
+): Record<string, unknown> {
+  const schema = asFormSchema(rawSchema);
+  if (agreed) {
+    for (const f of schema.fields) {
+      if (f.type === 'checkbox' && f.required && raw[f.key] !== true) {
+        throw AppError.badRequest(`"${f.label}" must be ticked to agree`);
+      }
+    }
+  }
+  return normalizeFormAnswers(schema, raw, agreed);
+}
+
+/** Check answers against a form. An incomplete one (a draft) may skip required fields. */
+export function normalizeFormAnswers(
+  schema: FormSchemaJson,
+  raw: Record<string, unknown>,
+  complete: boolean,
+): Record<string, unknown> {
+  if (complete) return validateAndNormalizeSubmissionData(schema, raw);
+  const optional = { ...schema, fields: schema.fields.map((f) => ({ ...f, required: false }) as FormField) };
+  return validateAndNormalizeSubmissionData(optional, raw);
+}
+
+/** A consent form nobody has to sign is not a consent form. */
+function assertHasRequiredSignature(schema: unknown): void {
+  const ok = asFormSchema(schema).fields.some((f) => f.type === 'signature' && f.required);
+  if (!ok) {
+    throw AppError.badRequest(
+      'An OT consent form needs a Signature field marked as Required.',
+      'OT_CONSENT_NEEDS_SIGNATURE',
+    );
+  }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -433,7 +486,11 @@ export async function listHospitalForms(
   if (query.category) where.category = query.category;
   if (query.isPublished !== undefined) where.isPublished = query.isPublished;
   // Nurses / doctors are never offered a form that has not been published.
-  if (!canManage) where.isPublished = true;
+  if (!canManage) {
+    where.isPublished = true;
+    // The OT consent form is taken from the surgery itself, not filled here.
+    where.isOtConsent = false;
+  }
 
   const [items, total] = await Promise.all([
     prisma.hospitalForm.findMany({
@@ -527,6 +584,7 @@ export async function updateHospitalForm(
       isPublished: true,
       schema: true,
       draftSchema: true,
+      isOtConsent: true,
     },
   });
   if (!existing) throw AppError.notFound('Form not found');
@@ -564,6 +622,7 @@ export async function updateHospitalForm(
   }
 
   if (data.isPublished === true) {
+    if (existing.isOtConsent) assertHasRequiredSignature(workingSchema);
     const hasChanges = !existing.isPublished || !sameSchema(workingSchema, existing.schema);
     if (hasChanges) {
       patch.schema = workingSchema as Prisma.InputJsonValue;
@@ -705,6 +764,7 @@ export async function archiveHospitalForm(
       archivedAt: new Date(),
       archivedById: userId,
       archiveReason: data.reason ?? null,
+      isOtConsent: false,
     },
   });
   // Archived, never deleted: past submissions stay readable and it can be restored.
@@ -714,6 +774,45 @@ export async function archiveHospitalForm(
     newValues: { archived: true },
   });
   return presentHospitalForm(form, true);
+}
+
+/**
+ * Choose (or stop using) this form as the hospital's OT consent form. Only one
+ * form holds the mark, so choosing one releases the previous one.
+ */
+export async function setOtConsentForm(
+  tenantId: string,
+  userId: string,
+  roles: string[],
+  id: string,
+  enabled: boolean,
+) {
+  assertCanManageHospitalForms(roles);
+  const form = await prisma.hospitalForm.findFirst({ where: { id, tenantId } });
+  if (!form) throw AppError.notFound('Form not found');
+  if (enabled) {
+    if (form.archivedAt) throw AppError.badRequest('Restore the form first.');
+    if (!form.isPublished) throw AppError.badRequest('Publish the form first.');
+    assertHasRequiredSignature(form.schema);
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    if (enabled) {
+      await tx.hospitalForm.updateMany({
+        where: { tenantId, isOtConsent: true, id: { not: id } },
+        data: { isOtConsent: false },
+      });
+    }
+    return tx.hospitalForm.update({ where: { id }, data: { isOtConsent: enabled } });
+  });
+  await auditForm(
+    tenantId,
+    userId,
+    'update',
+    id,
+    enabled ? `Set "${form.name}" as the OT consent form` : `"${form.name}" is no longer the OT consent form`,
+    { oldValues: { isOtConsent: form.isOtConsent }, newValues: { isOtConsent: enabled } },
+  );
+  return presentHospitalForm(updated, true);
 }
 
 export async function restoreHospitalForm(
@@ -803,9 +902,13 @@ export async function createSubmission(
       version: true,
       isPublished: true,
       archivedAt: true,
+      isOtConsent: true,
     },
   });
   if (!form) throw AppError.notFound('Form not found');
+  if (form.isOtConsent) {
+    throw AppError.badRequest('This is the OT consent form. The patient signs it in the patient portal.');
+  }
   if (form.archivedAt) throw AppError.badRequest('This form has been archived and is no longer accepting submissions');
   if (!form.isPublished) throw AppError.badRequest('This form is a draft and is not accepting submissions');
 

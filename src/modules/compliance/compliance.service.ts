@@ -46,9 +46,14 @@ import {
   toTimeKey,
 } from '../../shared/ot-schedule';
 import { fullName } from '../../shared/person-name';
-import { billOtRequest } from '../billing/billing.service';
+import { notifyUsers, usersWithRoles } from '../../shared/notify';
+import { alertAnaesthetist, anaesthesiaSummaries } from './ot-anaesthesia.service';
+import { askPatientForConsent, latestOtConsents } from './ot-consent.service';
+import { assertOtCanStart, auditSurgery, staffName, type SurgeryRecord } from './ot-start.service';
+import { writeAudit } from '../../shared/audit';
 import {
   NO_OT_PRICE_MESSAGE,
+  assertDifferentDoctors,
   assertNoOtConflicts,
   dateKey,
   defaultCompletionEnd,
@@ -59,6 +64,7 @@ import {
   requireTheatre,
   resolveOtCharge,
   type OtChargeQuote,
+  type OtConflict,
 } from './ot-rules';
 
 // ============================================================
@@ -718,6 +724,82 @@ function slotLabel(date: Date | string | null | undefined, time: string | null |
   return `${dd}/${m}/${y}${t ? ` at ${t}` : ''}`;
 }
 
+/**
+ * Check a slot and save the booking as one step. The day is locked while both
+ * run, so two people booking the same time at once cannot both succeed.
+ */
+async function saveOtSlot<T>(
+  tenantId: string,
+  date: Date | string | null | undefined,
+  check: (tx: Prisma.TransactionClient) => Promise<OtConflict[]>,
+  save: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<{ saved: T; conflicts: OtConflict[] }> {
+  const day = toDateKey(date);
+  if (!day) return { saved: await save(prisma), conflicts: [] };
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ot:${tenantId}:${day}`}))`;
+      const conflicts = await check(tx);
+      return { saved: await save(tx), conflicts };
+    },
+    { timeout: 15_000 },
+  );
+}
+
+/**
+ * A booking was saved over a clash: keep who did it and why. When an emergency
+ * took somebody's slot, tell those doctors their surgery needs a new time.
+ */
+async function recordOtOverride(
+  tenantId: string,
+  userId: string,
+  booked: { id: string; procedureName: string; scheduledDate: Date | null; scheduledStartTime: string | null },
+  conflicts: OtConflict[],
+  reason: string | undefined,
+): Promise<void> {
+  if (!conflicts.length) return;
+  await writeAudit({
+    tenantId,
+    userId,
+    action: 'update',
+    entityType: 'ot_request',
+    entityId: booked.id,
+    description: `Booked "${booked.procedureName}" over a clash: ${conflicts.map((c) => c.message).join(' ')}`,
+    reason: reason?.trim() || undefined,
+  });
+
+  const displaced = [
+    ...new Set(
+      conflicts
+        .filter((c) => c.override === 'emergency' && c.kind !== 'patient' && c.otRequestId)
+        .map((c) => c.otRequestId!),
+    ),
+  ];
+  if (!displaced.length) return;
+  const cases = await prisma.otRequest.findMany({
+    where: { tenantId, id: { in: displaced } },
+    include: OT_REQUEST_INCLUDE,
+  });
+  for (const other of cases ?? []) {
+    const patientName = fullName(other.patient) || 'a patient';
+    const targets = new Set([other.doctor?.user?.id, other.surgeon?.user?.id].filter(Boolean) as string[]);
+    for (const uid of targets) {
+      if (uid === userId) continue;
+      notify({
+        tenantId,
+        userId: uid,
+        title: 'Emergency surgery took your slot — please reschedule',
+        message:
+          `An emergency (${booked.procedureName}) is booked at ${slotLabel(booked.scheduledDate, booked.scheduledStartTime)}. ` +
+          `It clashes with ${other.procedureName} for ${patientName} at ` +
+          `${slotLabel(other.scheduledDate, other.scheduledStartTime)}. Reason: ${reason?.trim()}. Please pick a new time.`,
+        referenceType: 'ot_slot_taken',
+        referenceId: other.id,
+      });
+    }
+  }
+}
+
 export async function createOTRequest(tenantId: string, userId: string, data: CreateOtRequestInput) {
   // Verify patient exists
   const patient = await prisma.patient.findFirst({
@@ -785,6 +867,7 @@ export async function createOTRequest(tenantId: string, userId: string, data: Cr
     doctorId = v?.doctorId ?? undefined;
   }
   if (!doctorId) throw AppError.badRequest('doctorId or surgeonId is required');
+  assertDifferentDoctors(surgeonId ?? doctorId, anaesthetistId);
 
   const procedureName = data.procedureName ?? data.surgeryName!;
   const urgency = data.urgency ?? mapPriorityToUrgency(data.priority) ?? 'elective';
@@ -795,11 +878,11 @@ export async function createOTRequest(tenantId: string, userId: string, data: Cr
   if (data.scheduledDate || data.otId) await requireTheatre(tenantId, data.otId);
   // Gap 351: no double-booking of theatre, surgeon, anaesthetist or patient,
   // and no booking on the surgeon's day off / leave, unless confirmed.
-  if (data.scheduledDate) {
-    await assertNoOtConflicts(
+  const checkSlot = (tx: Prisma.TransactionClient) =>
+    assertNoOtConflicts(
       tenantId,
       {
-        date: data.scheduledDate,
+        date: data.scheduledDate!,
         startTime: data.scheduledStartTime,
         endTime: data.scheduledEndTime,
         durationMinutes,
@@ -808,11 +891,16 @@ export async function createOTRequest(tenantId: string, userId: string, data: Cr
         anaesthetistId,
         patientId: data.patientId,
       },
-      { override: data.overrideConflicts, userId },
+      {
+        override: data.overrideConflicts,
+        overrideReason: data.overrideReason,
+        emergency: urgency === 'emergency',
+        userId,
+      },
+      tx,
     );
-  }
 
-  const otRequest = await prisma.otRequest.create({
+  const { saved: otRequest, conflicts } = await saveOtSlot(tenantId, data.scheduledDate, checkSlot, (tx) => tx.otRequest.create({
     data: {
       tenantId,
       patientId: data.patientId,
@@ -843,7 +931,8 @@ export async function createOTRequest(tenantId: string, userId: string, data: Cr
       status: data.scheduledDate ? 'scheduled' : 'requested',
     },
     include: OT_REQUEST_INCLUDE,
-  });
+  }));
+  await recordOtOverride(tenantId, userId, otRequest, conflicts, data.overrideReason);
 
   // A slot the OT team booked themselves needs no doctor sign-off.
   if (data.scheduledDate) {
@@ -857,6 +946,9 @@ export async function createOTRequest(tenantId: string, userId: string, data: Cr
     });
   }
 
+  // An emergency does not wait for the family: two doctors sign for it at Start.
+  if (urgency !== 'emergency') await askPatientForConsent(tenantId, otRequest);
+  await alertAnaesthetist(tenantId, userId, otRequest, null);
   logger.info({ tenantId, otRequestId: otRequest.id, userId }, 'OT request created');
   return shapeOtRequest(otRequest as any, await getOneOtScheduleMeta(otRequest.id));
 }
@@ -955,8 +1047,16 @@ export async function getOTRequests(
   // total the typed billingAmount only, so tariff-priced cases read "No price
   // set" and a posted ₹0 no-charge case looked unbilled.
   const billing = await otRowBilling(tenantId, requests as any[]);
+  const [consents, anaesthesia] = await Promise.all([
+    latestOtConsents(tenantId, requests.map((r) => r.id)),
+    anaesthesiaSummaries(tenantId, requests, callerUserId),
+  ]);
   let shaped = requests.map((r) =>
-    shapeOtRequest(attachOtScheduleMeta(r as any, meta), billing.get(r.id)),
+    shapeOtRequest(attachOtScheduleMeta(r as any, meta), {
+      ...billing.get(r.id),
+      consent: consents.get(r.id) ?? null,
+      anaesthesia: anaesthesia.get(r.id) ?? null,
+    }),
   );
 
   // `scheduleState` lives in a raw column, so it is filtered after the fetch.
@@ -997,7 +1097,7 @@ export async function otRowBilling(
   return out;
 }
 
-export async function getOTRequestById(tenantId: string, id: string) {
+export async function getOTRequestById(tenantId: string, id: string, callerUserId?: string) {
   const request = await prisma.otRequest.findFirst({
     where: { id, tenantId },
     include: OT_REQUEST_INCLUDE,
@@ -1009,14 +1109,18 @@ export async function getOTRequestById(tenantId: string, id: string) {
 
   // Gaps 352/354: the detail view shows what Complete will post (or that
   // nothing will be billed) and what has actually been posted to the bill.
-  const [chargeQuote, posted] = await Promise.all([
+  const [chargeQuote, posted, consents, anaesthesia] = await Promise.all([
     resolveOtCharge(tenantId, request),
     getPostedOtCharges(tenantId, [id]),
+    latestOtConsents(tenantId, [id]),
+    anaesthesiaSummaries(tenantId, [request], callerUserId),
   ]);
   const postedRow = posted.get(id);
 
   return shapeOtRequest(request as any, {
     ...(await getOneOtScheduleMeta(id)),
+    consent: consents.get(id) ?? null,
+    anaesthesia: anaesthesia.get(id) ?? null,
     chargePreview: chargeQuote,
     chargePreviewMessage: chargeQuote ? null : NO_OT_PRICE_MESSAGE,
     postedCharges: postedRow?.bills ?? [],
@@ -1052,6 +1156,21 @@ export async function approveOTRequest(tenantId: string, id: string, userId: str
     });
   }
 
+  // Approving gives the doctor the slot they asked for, so it goes through the
+  // same room and doctor checks as Schedule. It used to mark the case scheduled
+  // without any date, which no calendar could see.
+  if (!request.scheduledDate) {
+    const date = toDateKey(request.preferredDate);
+    const time = toTimeKey(request.preferredTime);
+    if (!date || !time) {
+      throw AppError.badRequest(
+        'The doctor did not give a date and time. Use Schedule to pick a slot.',
+        'OT_SLOT_REQUIRED',
+      );
+    }
+    return scheduleOT(tenantId, id, userId, { scheduledDate: date, scheduledStartTime: time });
+  }
+
   const updated = await prisma.otRequest.update({
     where: { id },
     data: { status: 'scheduled' },
@@ -1063,13 +1182,14 @@ export async function approveOTRequest(tenantId: string, id: string, userId: str
 }
 
 /**
- * OT admin books (or moves) the theatre slot.
+ * The OT desk or a doctor books (or moves) the theatre slot.
  *
  * The doctor raised the request with a *preferred* slot. If the admin honours
  * it exactly the booking is final. If the admin picks anything else — or moves
  * an already-scheduled surgery — it is a **reschedule**: a reason is required,
  * the request goes to `awaiting_doctor`, and the requesting doctor (plus the
  * named surgeon) is notified so they can accept, counter-propose or cancel.
+ * The exception is a doctor scheduling their own case: that is confirmed at once.
  */
 export async function scheduleOT(
   tenantId: string,
@@ -1106,8 +1226,16 @@ export async function scheduleOT(
   const isReschedule =
     movesExistingBooking || (!!request.preferredDate && !matchesDoctorsChoice);
 
+  // A doctor moving their own case has already agreed to the new time, so it is
+  // confirmed at once. Moving a colleague's case still needs the colleague.
+  const callerProfileId = await callerDoctorProfileId(tenantId, userId);
+  const isOwnCase =
+    !!callerProfileId &&
+    (callerProfileId === request.doctorId || callerProfileId === request.surgeonId);
+  const needsDoctorConfirmation = isReschedule && !isOwnCase;
+
   const reason = data.rescheduleReason?.trim() || null;
-  if (isReschedule && !reason) {
+  if (needsDoctorConfirmation && !reason) {
     throw AppError.badRequest(
       'A reason is required when the surgery is not booked at the time the doctor asked for.',
     );
@@ -1120,10 +1248,15 @@ export async function scheduleOT(
     'Anaesthetist',
   );
 
+  assertDifferentDoctors(
+    surgeonId ?? request.surgeonId ?? request.doctorId,
+    anaesthetistId ?? request.anaesthetistId,
+  );
+
   // Gap 350: the slot must be in a theatre from the master.
   const theatre = await requireTheatre(tenantId, data.otId ?? request.otId);
   // Gap 351: same clash checks as a new booking — this is also the move path.
-  await assertNoOtConflicts(
+  const checkSlot = (tx: Prisma.TransactionClient) => assertNoOtConflicts(
     tenantId,
     {
       excludeId: id,
@@ -1136,10 +1269,16 @@ export async function scheduleOT(
       anaesthetistId: anaesthetistId ?? request.anaesthetistId,
       patientId: request.patientId,
     },
-    { override: data.overrideConflicts, userId },
+    {
+      override: data.overrideConflicts,
+      overrideReason: data.overrideReason,
+      emergency: request.urgency === 'emergency',
+      userId,
+    },
+    tx,
   );
 
-  const updated = await prisma.otRequest.update({
+  const { saved: updated, conflicts } = await saveOtSlot(tenantId, data.scheduledDate, checkSlot, (tx) => tx.otRequest.update({
     where: { id },
     data: {
       otId: theatre.id,
@@ -1153,10 +1292,12 @@ export async function scheduleOT(
       status: 'scheduled',
     },
     include: OT_REQUEST_INCLUDE,
-  });
+  }));
+  await recordOtOverride(tenantId, userId, updated, conflicts, data.overrideReason);
+  await alertAnaesthetist(tenantId, userId, updated, request.anaesthetistId);
 
   await recordReschedule(id, {
-    state: isReschedule ? SCHEDULE_AWAITING_DOCTOR : SCHEDULE_CONFIRMED,
+    state: needsDoctorConfirmation ? SCHEDULE_AWAITING_DOCTOR : SCHEDULE_CONFIRMED,
     reason,
     byUserId: userId,
     previousDate: hadSchedule ? request.scheduledDate : request.preferredDate,
@@ -1166,7 +1307,7 @@ export async function scheduleOT(
     countsAsReschedule: isReschedule,
   });
 
-  if (isReschedule) {
+  if (needsDoctorConfirmation) {
     const patientName = `${updated.patient?.firstName ?? ''} ${updated.patient?.lastName ?? ''}`.trim();
     const asked = slotLabel(
       hadSchedule ? request.scheduledDate : request.preferredDate,
@@ -1216,8 +1357,8 @@ export async function scheduleOT(
   }
 
   logger.info(
-    { tenantId, otRequestId: id, isReschedule, by: userId },
-    isReschedule ? 'OT request rescheduled — awaiting doctor' : 'OT request scheduled',
+    { tenantId, otRequestId: id, isReschedule, needsDoctorConfirmation, by: userId },
+    needsDoctorConfirmation ? 'OT request rescheduled — awaiting doctor' : 'OT request scheduled',
   );
   return shapeOtRequest(updated as any, await getOneOtScheduleMeta(id));
 }
@@ -1274,7 +1415,7 @@ export async function respondToOtSchedule(
       userId: proposer,
       title: 'Surgery time accepted',
       message: `${request.procedureName} for ${patientName || 'a patient'} on ${slotLabel(request.scheduledDate, request.scheduledStartTime)} was accepted by the doctor.`,
-      referenceType: 'ot_response',
+      referenceType: 'ot_proposal_answer',
       referenceId: id,
     });
     logger.info({ tenantId, otRequestId: id, userId }, 'OT reschedule accepted by doctor');
@@ -1294,7 +1435,7 @@ export async function respondToOtSchedule(
       userId: proposer,
       title: 'Surgery cancelled by the doctor',
       message: `${request.procedureName} for ${patientName || 'a patient'} was cancelled. Reason: ${note}`,
-      referenceType: 'ot_response',
+      referenceType: 'ot_proposal_answer',
       referenceId: id,
     });
     logger.info({ tenantId, otRequestId: id, userId }, 'OT request cancelled by doctor');
@@ -1334,7 +1475,7 @@ export async function respondToOtSchedule(
     message:
       `${request.procedureName} for ${patientName || 'a patient'} — the doctor asked for ` +
       `${slotLabel(data.preferredDate, data.preferredTime ?? null)} instead. Reason: ${note}`,
-    referenceType: 'ot_response',
+    referenceType: 'ot_proposal_answer',
     referenceId: id,
   });
   logger.info({ tenantId, otRequestId: id, userId }, 'Doctor counter-proposed an OT slot');
@@ -1354,6 +1495,8 @@ export async function updateOTRequest(
   // completed, default actual_start/end if the caller omits them.
   const now = new Date();
   const patch: any = {};
+  // What this call adds to the surgery's record: started, completed or both.
+  const steps: SurgeryRecord = {};
   if (data.status) {
     // A rescheduled surgery is only a proposal until the doctor accepts it —
     // the theatre must not start on a slot the surgeon has not agreed to.
@@ -1369,6 +1512,14 @@ export async function updateOTRequest(
     if (entering && (data.status === 'in_progress' || data.status === 'completed')) {
       // Gap 350: a case cannot run in "-" — it needs a theatre from the master.
       await requireTheatre(tenantId, existing.otId);
+      const stamp = { by: await staffName(_userId), at: now.toISOString() };
+      // Consent, anaesthesia and labs are settled before the start; a running
+      // case may always be completed.
+      if (existing.status !== 'in_progress') {
+        steps.started = { ...stamp, ...(await assertOtCanStart(tenantId, _userId, id, data.startOverride)) };
+      }
+      if (data.status === 'completed') steps.completed = stamp;
+      patch.surgeryRecord = { ...((existing.surgeryRecord as SurgeryRecord | null) ?? {}), ...steps };
       // Gap 354: running a case before its scheduled day needs a confirmation.
       if (!data.confirmEarly && isBeforeScheduledDay(existing.scheduledDate, now)) {
         const day = displayDate(dateKey(existing.scheduledDate)!);
@@ -1407,12 +1558,19 @@ export async function updateOTRequest(
 
   // Gap 351: changing the surgeon / anaesthetist on a booked slot re-runs the
   // clash check for the new people.
+  let overridden: OtConflict[] = [];
+  if (data.surgeonId !== undefined || data.anaesthetistId !== undefined) {
+    assertDifferentDoctors(
+      (data.surgeonId ?? existing.surgeonId) || existing.doctorId,
+      data.anaesthetistId ?? existing.anaesthetistId,
+    );
+  }
   if (
     (data.surgeonId !== undefined || data.anaesthetistId !== undefined) &&
     existing.scheduledDate &&
     (existing.status === 'scheduled' || existing.status === 'in_progress')
   ) {
-    await assertNoOtConflicts(
+    overridden = await assertNoOtConflicts(
       tenantId,
       {
         excludeId: id,
@@ -1425,8 +1583,21 @@ export async function updateOTRequest(
         anaesthetistId: data.anaesthetistId ?? existing.anaesthetistId,
         patientId: existing.patientId,
       },
-      { override: data.overrideConflicts, userId: _userId },
+      {
+        override: data.overrideConflicts,
+        overrideReason: data.overrideReason,
+        emergency: existing.urgency === 'emergency',
+        userId: _userId,
+      },
     );
+  }
+  // Only before the start: the rules that let it start depend on this.
+  const becomesEmergency = data.urgency === 'emergency' && existing.urgency !== 'emergency';
+  if (becomesEmergency) {
+    if (existing.status !== 'requested' && existing.status !== 'scheduled') {
+      throw AppError.badRequest('Only a surgery that has not started can be changed to an emergency.');
+    }
+    patch.urgency = 'emergency';
   }
   if (data.postOpDiagnosis !== undefined) patch.postOpDiagnosis = data.postOpDiagnosis;
   if (data.cancellationReason !== undefined) patch.cancellationReason = data.cancellationReason;
@@ -1443,6 +1614,24 @@ export async function updateOTRequest(
     data: patch,
     include: OT_REQUEST_INCLUDE,
   });
+
+  await recordOtOverride(tenantId, _userId, updated, overridden, data.overrideReason);
+  await auditSurgery(tenantId, _userId, updated, steps);
+  if (becomesEmergency) {
+    await writeAudit({
+      tenantId,
+      userId: _userId,
+      action: 'update',
+      entityType: 'ot_request',
+      entityId: id,
+      description: `Surgery "${updated.procedureName}" changed from ${existing.urgency === 'urgent' ? 'urgent' : 'planned'} to emergency`,
+    });
+  }
+  // A check still to be done is now urgent, so its anaesthetist hears again.
+  const checkNowUrgent =
+    becomesEmergency &&
+    !(await prisma.otAnaesthesiaCheck.count({ where: { tenantId, otRequestId: id, submittedAt: { not: null } } }));
+  await alertAnaesthetist(tenantId, _userId, updated, checkNowUrgent ? null : existing.anaesthetistId);
 
   // Tell the doctor when the OT desk calls off a surgery they raised.
   if (data.status === 'cancelled') {
@@ -1465,11 +1654,9 @@ export async function updateOTRequest(
     }
   }
 
-  // Gap 352: completing a case posts its configured price to the patient's
-  // stay. With no configured price nothing is billed, and the response says so.
   let billing: OtCompletionBilling | undefined;
   if (data.status === 'completed' && existing.status !== 'completed') {
-    billing = await postOtChargeOnComplete(tenantId, id, _userId, updated);
+    billing = await askDeskForOtCost(tenantId, _userId, updated);
   }
 
   return shapeOtRequest(updated as any, {
@@ -1480,53 +1667,43 @@ export async function updateOTRequest(
 
 export interface OtCompletionBilling {
   posted: boolean;
-  amount: number;
-  billNumber: string | null;
   message: string;
 }
 
-async function postOtChargeOnComplete(
+/**
+ * Completing a surgery bills nothing. The front desk or the hospital admin adds
+ * its cost on the patient's Billing Ledger, so tell them there is one to add.
+ */
+async function askDeskForOtCost(
   tenantId: string,
-  id: string,
   userId: string,
-  r: { billingAmount?: unknown; serviceTariffId?: string | null; procedureName: string },
+  r: {
+    id: string;
+    procedureName: string;
+    patientId: string;
+    visitId: string | null;
+    patient?: { firstName: string; lastName: string | null } | null;
+  },
 ): Promise<OtCompletionBilling> {
-  const quote = await resolveOtCharge(tenantId, r);
-  if (!quote) {
-    return { posted: false, amount: 0, billNumber: null, message: NO_OT_PRICE_MESSAGE };
+  if ((await getPostedOtCharges(tenantId, [r.id])).has(r.id)) {
+    return { posted: true, message: "Its cost is already on the patient's bill." };
   }
   try {
-    if (quote.source !== 'manual' && quote.serviceTariffId) {
-      // Link the tariff first so the bill lines carry its GST classification.
-      await prisma.otRequest.update({ where: { id }, data: { serviceTariffId: quote.serviceTariffId } });
-    }
-    // Gap 352: billOtRequest resolves the same quote and posts one line per
-    // component (or the single price, or a labelled ₹0 no-charge line).
-    // billingAmount is left as typed (gap 352 retest): writing the tariff
-    // total back made every later read treat it as a manual one-line charge,
-    // so the case's own breakdown and "no charge" label were lost. The lists
-    // read the posted lines instead.
-    const result = await billOtRequest(tenantId, id, userId);
-    const parts = quote.lines.length > 1 ? ` — ${quote.lines.map((l) => `${l.label} ₹${l.amount.toLocaleString('en-IN')}`).join(', ')}` : '';
-    return {
-      posted: true,
-      amount: quote.amount,
-      billNumber: result.billNumber ?? null,
-      message: quote.noCharge
-        ? `${quote.label} posted to bill ${result.billNumber ?? ''}`.trim()
-        : `₹${quote.amount.toLocaleString('en-IN')} (${quote.label}${parts}) posted to bill ${result.billNumber ?? ''}`.trim(),
-    };
+    const stay = r.visitId
+      ? await prisma.admission.findFirst({ where: { tenantId, visitId: r.visitId }, select: { id: true } })
+      : null;
+    await notifyUsers({
+      tenantId,
+      userIds: await usersWithRoles(tenantId, ['front_desk', 'admin']),
+      title: 'Add the surgery cost to the bill',
+      message: `${r.procedureName} for ${fullName(r.patient) || 'a patient'} is completed. Add its cost on the patient's Billing Ledger.`,
+      referenceType: 'ot_cost_pending',
+      referenceId: stay?.id,
+    });
   } catch (err) {
-    // The surgery is complete either way; the desk can still post it from
-    // OT Billing Transactions.
-    logger.warn({ err, tenantId, otRequestId: id }, 'OT charge could not be posted on completion');
-    return {
-      posted: false,
-      amount: quote.amount,
-      billNumber: null,
-      message: `The OT charge could not be posted: ${err instanceof Error ? err.message : 'unknown error'}. Post it from OT Billing Transactions.`,
-    };
+    logger.warn({ err, otRequestId: r.id }, 'Surgery cost alert failed');
   }
+  return { posted: false, message: "The front desk or hospital admin adds the cost to the patient's bill." };
 }
 
 // ============================================================
@@ -1780,7 +1957,7 @@ export async function getOTAnalytics(tenantId: string, query: OtAnalyticsQuery) 
 // users (e.g. inventory_manager) can view + use theaters for scheduling but
 // cannot add / edit / delete them. admin = hospital admin, super_admin = platform.
 const HOSPITAL_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager']);
-function assertHospitalAdmin(roles: string[], action = 'manage operation theaters'): void {
+export function assertHospitalAdmin(roles: string[], action = 'manage operation theaters'): void {
   if (!roles.some((r) => HOSPITAL_ADMIN_ROLES.has(r))) {
     throw AppError.forbidden(`Only a hospital admin can ${action}.`);
   }

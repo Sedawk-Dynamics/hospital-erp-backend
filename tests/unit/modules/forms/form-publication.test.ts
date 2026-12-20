@@ -65,6 +65,7 @@ function installFakeTable() {
       archivedAt: null,
       publishedAt: null,
       publishedById: null,
+      isOtConsent: false,
       ...Object.fromEntries(Object.entries(data).map(([k, v]) => [k, store(v)])),
     };
     rows.push(row);

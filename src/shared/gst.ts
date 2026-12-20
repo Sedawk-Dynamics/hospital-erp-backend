@@ -308,6 +308,45 @@ export function computeLineTax(input: LineTaxInput): LineTax {
 }
 
 /**
+ * Whether an intra-State line carries the old odd paisa: CGST and SGST one paisa
+ * apart because a rounded total was split in two (gap item 312). A bigger
+ * difference is not rounding, and is never smoothed over.
+ */
+export function hasOddPaisa(line: { cgst: number; sgst: number; igst: number }): boolean {
+  return toPaise(line.igst) === 0 && Math.abs(toPaise(line.cgst) - toPaise(line.sgst)) === 1;
+}
+
+/**
+ * The line's money with CGST and SGST as one half-rate figure, or null when they
+ * are already equal. Only for a line on a document NOT YET ISSUED: an issued
+ * invoice keeps the figures it was printed with.
+ *
+ * The same arithmetic as {@link computeLineTax}, worked from the stored line. An
+ * MRP line keeps its total. A return line (negative) mirrors the sale exactly.
+ */
+export function equaliseHalves(line: {
+  cgst: number; sgst: number; igst: number; cess?: number;
+  ratePercent: number; taxableValue: number; totalAmount: number; taxInclusive: boolean;
+}): { cgst: number; sgst: number; taxAmount: number; taxableValue: number; totalAmount: number } | null {
+  if (line.ratePercent <= 0 || !hasOddPaisa(line)) return null;
+  const sign = line.taxableValue < 0 ? -1 : 1;
+  const cess = Math.abs(line.cess ?? 0);
+  const net = r2(Math.abs(line.totalAmount) - cess);
+  const base = line.taxInclusive ? r2(net / (1 + line.ratePercent / 100)) : Math.abs(line.taxableValue);
+  const halfPaise = Math.round((toPaise(base) * line.ratePercent) / 200 + 1e-9);
+  const tax = fromPaise(halfPaise * 2);
+  const taxableValue = line.taxInclusive ? r2(net - tax) : base;
+  const signed = (v: number) => (v === 0 ? 0 : sign * v);
+  return {
+    cgst: signed(fromPaise(halfPaise)),
+    sgst: signed(fromPaise(halfPaise)),
+    taxAmount: signed(tax),
+    taxableValue: signed(taxableValue),
+    totalAmount: signed(r2(taxableValue + tax + cess)),
+  };
+}
+
+/**
  * Scale a line's embedded tax when a discount is applied to the WHOLE bill
  * after the lines are priced — the pharmacy counter's bill-level discount.
  *

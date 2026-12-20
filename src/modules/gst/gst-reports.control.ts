@@ -13,6 +13,7 @@
 
 import { isAdvanceApplication, collectionDocumentNumber } from '../billing/bill-payment-ledger';
 import { prisma } from '../../config/database';
+import { itemChangeLogStart } from './gst-rate-log';
 import { r2 } from '../../shared/gst';
 import { fullName } from '../../shared/person-name';
 import { getSalesRegister, totalOf, type SalesReportQuery } from './gst-reports.sales';
@@ -877,7 +878,18 @@ export async function getCancelledInvoices(tenantId: string, query: SalesReportQ
  * What IS provable is the rest: which line, on which document, at what rate,
  * for how much tax, and which rule the engine would otherwise have used.
  */
+/**
+ * Gap item 279: from when this hospital's item change log can answer. Changes
+ * recovered from the audit log count, so the date moves back when they are.
+ */
+function logStartNote(since: Date | null): string {
+  return since
+    ? `Item GST changes are logged from ${since.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}. A change made before that date is not in the log.`
+    : 'No item GST change has been logged for this hospital yet. Changes made before the log was added are not in it.';
+}
+
 export async function getRateOverrides(tenantId: string, query: SalesReportQuery = {}) {
+  const loggingSince = await itemChangeLogStart(tenantId);
   const [{ period, rows }, itemChanges, itemVsMaster, billedVsItem] = await Promise.all([
     getSalesRegister(tenantId, query),
     // Gap item 279: the three places a rate is actually overridden today.
@@ -922,6 +934,8 @@ export async function getRateOverrides(tenantId: string, query: SalesReportQuery
     itemVsMaster,
     /** Lines billed at a rate different from the item's rate. */
     billedVsItem,
+    /** The first change the item log holds (gap item 279). */
+    loggingSince,
     totals: {
       linesChecked: rows.length,
       overrides: overrides.length,
@@ -933,7 +947,8 @@ export async function getRateOverrides(tenantId: string, query: SalesReportQuery
     },
     notes: [
       'Finalising a bill now REFUSES a line with no GST classification, so a new typed rate cannot reach a finalised bill. Typed-rate lines below are legacy.',
-      'Item changes are logged from the day the log was added: every change to a service tariff or formulary drug\u2019s rate, HSN/SAC or treatment, with the user and time. A reason is recorded where the save sends one; otherwise the screen it came from is named.',
+      logStartNote(loggingSince),
+      'Every change to a service tariff or formulary drug\u2019s rate, HSN/SAC or treatment is logged with the user and time. A reason is recorded where the save sends one; otherwise the screen it came from is named.',
       'Item vs master compares each item with its HSN / SAC master as they stand today. A difference is an item-level override and should be one the auditor approved.',
       'Billed vs item compares each line with the item as it stands today, so a line billed before a logged change appears here too — check it against the change log.',
       '"Raised by" is the person who raised the document, not provably the person who typed the rate — a bill line carries no author of its own.',
@@ -963,6 +978,7 @@ export async function getRateChangeImpact(
   query: { from?: string; to?: string } = {},
 ) {
   const { from, to } = dateRange(query);
+  const loggingSince = await itemChangeLogStart(tenantId);
 
   const [changes, itemChanges, itemVsMaster] = await Promise.all([
     prisma.gstRateChange.findMany({
@@ -984,6 +1000,7 @@ export async function getRateChangeImpact(
       changes: [],
       itemChanges: itemImpact,
       itemVsMaster,
+      loggingSince,
       totals: {
         changes: 0, linesAffected: itemImpact.reduce((t, r) => t + r.linesBefore.count + r.linesAfter.count, 0),
         outOfStep: itemImpact.reduce((t, r) => t + r.outOfStep.length, 0),
@@ -991,7 +1008,7 @@ export async function getRateChangeImpact(
       },
       notes: [
         ...(itemImpact.length ? [] : ['Nothing on a tax master or an item changed in this period.']),
-        'Both logs start from the day they were added — a rate that moved before then is not in them.',
+        logStartNote(loggingSince),
       ],
     };
   }
@@ -1068,6 +1085,7 @@ export async function getRateChangeImpact(
     changes: rows,
     itemChanges: itemImpact,
     itemVsMaster,
+    loggingSince,
     totals: {
       changes: rows.length,
       linesAffected: rows.reduce((t, r) => t + r.linesBefore.count + r.linesAfter.count, 0)
@@ -1080,7 +1098,7 @@ export async function getRateChangeImpact(
     notes: [
       'A line billed BEFORE a change keeps the rate that applied on the day — that is what freezing the tax onto the line is for, and it is not restated here.',
       'A line billed AFTER a change that still carries the old rate is listed as out of step: the masters and the bills have parted company.',
-      'This log starts from the day it was added — a rate that moved before then is not in it.',
+      logStartNote(loggingSince),
     ],
   };
 }

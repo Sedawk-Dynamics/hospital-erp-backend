@@ -32,6 +32,7 @@ import {
   type RangeOrigin,
 } from './lab-range-proposals.service';
 import { assertPriceConfirmed, getPriceReview } from './lab-price-guard';
+import { assertNoPlaceholderText } from './lab-catalog-quality';
 import type { ParameterSpec } from './lab.validation';
 import type {
   CreateTestInput,
@@ -58,9 +59,12 @@ import type {
 // parameters alongside admin/super_admin.
 const FULL_CATALOG_EDITORS = new Set(['admin', 'hospital_manager', 'super_admin', 'lab_supervisor', 'lab_technician']);
 
-function canEditFullCatalog(roles: string[]): boolean {
+export function canEditFullCatalog(roles: string[]): boolean {
   return roles.some((r) => FULL_CATALOG_EDITORS.has(r));
 }
+
+// ADMIN-369: an emptied text box clears the field (undefined = not sent).
+const blankToNull = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() ? v : null);
 
 // Helper: send in-app notification (failures must not break the workflow)
 async function safeNotify(params: {
@@ -335,6 +339,8 @@ export async function createTest(
   if (!canEditFullCatalog(roles)) {
     throw AppError.forbidden('Only hospital admins can create lab tests');
   }
+  // ADMIN-369: label text typed into its own box must not reach the catalogue.
+  assertNoPlaceholderText(data);
 
   if (data.testCode) {
     const duplicate = await prisma.labTestCatalog.findFirst({
@@ -485,8 +491,10 @@ export async function getTests(tenantId: string, query: GetTestsQuery) {
     where.id = { in: only.reduce((a, b) => a.filter((id) => b.includes(id))) };
   }
 
-  // Only rows cloned from the LOINC master (loincMasterId set).
-  where.loincMasterId = { not: null };
+  // ADMIN-369: LOINC-linked rows only when asked. Always filtering hid custom
+  // and template tests, so the catalogue read "No tests" while review flags
+  // (which cover every test) listed them.
+  if (query.loincOnly) where.loincMasterId = { not: null };
 
   const [tests, total] = await Promise.all([
     prisma.labTestCatalog.findMany({
@@ -536,6 +544,9 @@ export async function updateTest(
   if (!test) {
     throw AppError.notFound('Lab test not found');
   }
+  // ADMIN-369: also refuses old placeholder text sent back unchanged, so the
+  // admin is told to clear it instead of it surviving every edit.
+  assertNoPlaceholderText(data);
 
   if (data.testCode && data.testCode !== test.testCode) {
     const duplicate = await prisma.labTestCatalog.findFirst({
@@ -612,21 +623,21 @@ export async function updateTest(
       data: {
         testName: data.testName,
         testCode: data.testCode,
-        description: data.description,
+        description: blankToNull(data.description),
         normalRange: live.normalRange,
         unit: live.unit,
         price: data.price,
         turnaroundHours: data.turnaroundHours,
         sampleType: data.sampleType,
-        specimen: data.specimen,
-        instructions: data.instructions,
+        specimen: blankToNull(data.specimen),
+        instructions: blankToNull(data.instructions),
         parameters:
           live.parameters === undefined
             ? undefined
             : live.parameters === null
               ? Prisma.JsonNull
               : (live.parameters as unknown as Prisma.InputJsonValue),
-        interpretation: data.interpretation,
+        interpretation: blankToNull(data.interpretation),
         aliases: data.aliases !== undefined ? aliases : undefined,
         tags: data.tags !== undefined ? tags : undefined,
         searchTokens,
