@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   r2,
   roundOffTotal,
+  roundOffPharmacyTotal,
   splitTax,
   computeLineTax,
   scaleInclusiveTax,
@@ -25,6 +26,16 @@ describe('rounding', () => {
   it('survives a non-number', () => {
     expect(r2(NaN)).toBe(0);
     expect(r2(Infinity)).toBe(0);
+  });
+
+  it('a pharmacy bill with loose tablets rounds down, so it never goes above the MRP (#345)', () => {
+    expect(roundOffPharmacyTotal(100.05, true)).toEqual({ rounded: 100, roundOff: -0.05 });
+    expect(roundOffPharmacyTotal(63.7, true)).toEqual({ rounded: 63, roundOff: -0.7 });
+    expect(roundOffPharmacyTotal(63, true)).toEqual({ rounded: 63, roundOff: 0 });
+    // Whole strips only: the nearest rupee, as before.
+    expect(roundOffPharmacyTotal(63.7, false)).toEqual({ rounded: 64, roundOff: 0.3 });
+    // A sale under a rupee is not rounded to nothing.
+    expect(roundOffPharmacyTotal(0.67, true)).toEqual({ rounded: 0.67, roundOff: 0 });
   });
 
   it('rounds the grand total to the rupee and keeps the difference visible', () => {
@@ -368,5 +379,34 @@ describe('treatments', () => {
     expect(isGstTreatment('exempt')).toBe(true);
     expect(isGstTreatment('EXEMPT')).toBe(false);
     expect(isGstTreatment(0)).toBe(false);
+  });
+});
+
+// Gap item 312: CGST and SGST are each half the rate on the same value — one
+// figure, used for both heads — so they can never drift apart over a year.
+describe('computeLineTax — equal CGST and SGST (gap item 312)', () => {
+  it('gives both heads the same half on a line whose tax has an odd paisa', () => {
+    const l = computeLineTax({
+      unitPrice: 228.6, quantity: 1, ratePercent: 5, treatment: 'taxable', taxInclusive: false,
+    });
+    expect(l.cgst).toBe(l.sgst);
+    expect(r2(l.cgst + l.sgst)).toBe(l.taxAmount);
+    expect(r2(l.taxableValue + l.taxAmount)).toBe(l.totalAmount);
+  });
+
+  it('keeps an MRP line at its price while splitting the tax evenly', () => {
+    for (const price of [40.01, 99.99, 123.45, 17.3]) {
+      const l = computeLineTax({ unitPrice: price, quantity: 1, ratePercent: 12, treatment: 'taxable', taxInclusive: true });
+      expect(l.cgst).toBe(l.sgst);
+      expect(l.totalAmount).toBe(price);
+      expect(r2(l.taxableValue + l.taxAmount)).toBe(price);
+    }
+  });
+
+  it('leaves an inter-State line wholly IGST', () => {
+    const l = computeLineTax({
+      unitPrice: 228.6, quantity: 1, ratePercent: 5, treatment: 'taxable', taxInclusive: false, interState: true,
+    });
+    expect(l).toMatchObject({ cgst: 0, sgst: 0, igst: l.taxAmount });
   });
 });

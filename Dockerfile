@@ -29,7 +29,12 @@ COPY prisma ./prisma
 # have no glyph for the rupee sign and print amounts with a hole in them.
 COPY assets ./assets
 COPY package.json ./
-COPY scripts/docker-entrypoint.sh ./scripts/docker-entrypoint.sh
+COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY src ./src
+# LOINC master CSV — read by the loinc-master seed (LOINC_CSV_PATH).
+COPY data ./data
+RUN apk add --no-cache unzip && cd data/snomed && unzip -o '*.zip' && rm -f *.zip
 RUN mkdir -p /app/uploads
 VOLUME ["/app/uploads"]
 EXPOSE 4000

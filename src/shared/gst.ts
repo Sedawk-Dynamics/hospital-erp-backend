@@ -116,6 +116,20 @@ export function roundOffTotal(total: number): { rounded: number; roundOff: numbe
 }
 
 /**
+ * #345 (client's answer: "round off prices", never above MRP). A pharmacy sale
+ * rounds to the rupee. A bill with loose tablets rounds DOWN: a tablet's price
+ * is the strip's MRP split and rounded to paise, so the tablets can add up to a
+ * few paise more than the strip's MRP, and rounding up would add more. Whole
+ * strips only round to the nearest rupee as before. A total under one rupee is
+ * left as it is rather than rounded to nothing.
+ */
+export function roundOffPharmacyTotal(total: number, hasLooseUnits: boolean): { rounded: number; roundOff: number } {
+  const rounded = hasLooseUnits ? Math.floor(r2(total) + 1e-9) : Math.round(total);
+  if (total > 0 && rounded <= 0) return { rounded: r2(total), roundOff: 0 };
+  return { rounded, roundOff: r2(rounded - total) };
+}
+
+/**
  * A counterparty's GSTIN and the state it implies, ready to store.
  *
  * Used for an insurer, a TPA and a supplier — every party the hospital bills or
@@ -253,6 +267,32 @@ export function computeLineTax(input: LineTaxInput): LineTax {
     taxableValue = net;
     taxAmount = r2(net * (ratePercent / 100));
     totalAmount = r2(net + taxAmount);
+  }
+
+  // Intra-State: CGST and SGST are each levied at HALF the rate on the same
+  // taxable value, so they are one figure computed once and used for both
+  // heads. Splitting the rounded total instead gave the odd paisa to CGST on
+  // every such line, and a year of lines read CGST ₹69.31 vs SGST ₹69.28 on
+  // GSTR-9 (gap item 312). The tax is then 2 × the half; on an MRP line the
+  // taxable value absorbs the paisa so the total stays the price quoted.
+  if (!interState) {
+    const halfPaise = Math.round((toPaise(taxableValue) * ratePercent) / 200 + 1e-9);
+    const half = fromPaise(halfPaise);
+    taxAmount = fromPaise(halfPaise * 2);
+    if (input.taxInclusive) taxableValue = r2(net - taxAmount);
+    else totalAmount = r2(net + taxAmount);
+    return {
+      grossAmount,
+      discountAmount,
+      taxableValue,
+      ratePercent,
+      taxAmount,
+      totalAmount,
+      taxInclusive: input.taxInclusive,
+      cgst: half,
+      sgst: half,
+      igst: 0,
+    };
   }
 
   return {

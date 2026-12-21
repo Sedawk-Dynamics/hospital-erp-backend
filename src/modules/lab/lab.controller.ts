@@ -4,6 +4,7 @@ import { sendResponse, sendPaginatedResponse } from '../../shared/apiResponse';
 import * as labService from './lab.service';
 import * as labTemplates from './lab-templates.service';
 import * as labUnits from './lab-units.service';
+import { getCatalogQualityFlags as getCatalogQualityFlagsService } from './lab-catalog-quality';
 
 // ============================================================
 // Test Catalog
@@ -17,13 +18,26 @@ export async function createTest(
   try {
     const tenantId = req.user!.tenantId;
     const roles = req.user!.roles ?? [];
-    const test = await labService.createTest(tenantId, roles, req.body);
+    const test = await labService.createTest(tenantId, roles, req.body, { userId: req.user!.userId });
     sendResponse({
       res,
       statusCode: 201,
       message: 'Lab test created successfully',
       data: test,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getCatalogQualityFlags(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const data = await getCatalogQualityFlagsService(req.user!.tenantId);
+    sendResponse({ res, message: 'Catalogue review flags', data });
   } catch (err) {
     next(err);
   }
@@ -69,7 +83,9 @@ export async function updateTest(
   try {
     const tenantId = req.user!.tenantId;
     const roles = req.user!.roles ?? [];
-    const test = await labService.updateTest(tenantId, roles, req.params.id as string, req.body);
+    const test = await labService.updateTest(tenantId, roles, req.params.id as string, req.body, {
+      userId: req.user!.userId,
+    });
     sendResponse({
       res,
       message: 'Lab test updated successfully',
@@ -89,7 +105,9 @@ export async function updateTestPrice(
 ) {
   try {
     const tenantId = req.user!.tenantId;
-    const test = await labService.updateTestPrice(tenantId, req.params.id as string, req.body);
+    const test = await labService.updateTestPrice(tenantId, req.params.id as string, req.body, {
+      userId: req.user!.userId,
+    });
     sendResponse({ res, message: 'Lab test price updated', data: test });
   } catch (err) {
     next(err);
@@ -198,8 +216,10 @@ export async function cancelLabOrder(
 ) {
   try {
     const tenantId = req.user!.tenantId;
+    const userId = req.user!.userId;
     const order = await labService.cancelLabOrder(
       tenantId,
+      userId,
       req.params.id as string,
       (req.body?.reason as string | undefined) ?? undefined,
     );
@@ -774,6 +794,7 @@ export async function cloneOneLabTemplate(
       req.user!.roles ?? [],
       req.params.templateId as string,
       req.body,
+      req.user!.userId,
     );
     sendResponse({ res, statusCode: 201, message: 'Template cloned', data: out });
   } catch (err) {
@@ -791,6 +812,7 @@ export async function cloneAllLabTemplates(
       req.user!.tenantId,
       req.user!.roles ?? [],
       req.body,
+      req.user!.userId,
     );
     sendResponse({ res, message: 'Templates cloned', data: out });
   } catch (err) {
@@ -808,7 +830,10 @@ export async function listLabUnitGroups(
   next: NextFunction,
 ) {
   try {
-    const groups = await labUnits.listUnitGroups(req.user!.tenantId);
+    // Gap 314: platform QA/test groups are shown to super admins only.
+    const groups = await labUnits.listUnitGroups(req.user!.tenantId, {
+      includeTestRecords: (req.user!.roles ?? []).includes('super_admin'),
+    });
     sendResponse({ res, message: 'Unit groups retrieved', data: groups });
   } catch (err) {
     next(err);
@@ -916,5 +941,21 @@ export async function deleteLabUnit(
     sendResponse({ res, message: 'Unit deleted', data: out });
   } catch (err) {
     next(err);
+  }
+}
+
+
+export const cloneLoincMasterOne=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+  try {
+    const out = await labTemplates.cloneLoincMasterOne(
+      req.user!.tenantId,
+      req.user!.roles ?? [],
+      req.params.loincMasterId as string,
+      req.body,
+      req.user!.userId,
+    );
+    sendResponse({ res, statusCode: 201, message: 'Template cloned', data: out });
+  } catch (error) {
+    next(error)
   }
 }

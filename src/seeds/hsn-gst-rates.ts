@@ -8,18 +8,20 @@
  * the correct GST auto-fills (longest-prefix match — an 8-digit tariff item wins
  * over its 4-digit chapter heading).
  *
- * Rates below follow the GST 2.0 rationalisation effective 22 September 2025:
- * most medicaments (Chapter 30) moved from 12% to 5%, notified life-saving drugs
- * Named notification exemptions are stored on the medicine itself; a few
- * items (nutraceuticals, nicotine gum) sit at 18%.
- * They are a sensible, editable starting point — a hospital can override any row
- * (the reference is platform data, like the ICD/drug catalogs).
+ * The rows are the hospital's own "HSN GST Master" (gap #262, see
+ * hsn-gst-client-master.ts), plus the few codes it does not cover and does not
+ * contradict. GST 2.0 rates, in force from 22 September 2025: every 3004
+ * medicament is 5%, and the drugs named in Annexure I to Notification
+ * 10/2025-CT(R) are exempt — by name, on the medicine itself, because their HSN
+ * alone cannot say so.
  *
  * Idempotent — upserts every row by its HSN code, so re-running only refreshes
- * rates and never duplicates. Run with `npm run db:seed:hsn-gst`.
+ * rates and never duplicates. Run with `npm run db:seed:hsn-gst`; it also runs
+ * on every boot, so a row edited by hand here is put back on the next start.
  */
 
 import { PrismaClient } from '@prisma/client';
+import { CLIENT_HSN_MASTER } from './hsn-gst-client-master';
 
 let prisma!: PrismaClient;
 
@@ -31,7 +33,7 @@ interface HsnSeed {
   hsn: string;
   gst: number;
   desc: string;
-  category: 'medicine' | 'consumable' | 'device' | 'supplement';
+  category: 'medicine' | 'consumable' | 'device' | 'supplement' | 'other';
   /**
    * What kind of zero a zero is. Omitted means 'taxable' — the rate carries it.
    * A zero-rated row has to say whether it is nil by tariff or exempt by
@@ -40,31 +42,31 @@ interface HsnSeed {
   treatment?: 'taxable' | 'nil_rated' | 'exempt';
 }
 
-// 4-digit headings are chapter-wide defaults; 6/8-digit entries override them for
-// specific tariff items may override their chapter heading.
-const HSN_RATES: HsnSeed[] = [
-  // ── Chapter 30 — pharmaceutical products (heading-level defaults) ──
-  { hsn: '3001', gst: 5, desc: 'Glands & organs, heparin (organo-therapeutic uses)', category: 'medicine' },
+// Codes the hospital's workbook does not list and does not contradict: its
+// summary puts everything else in 3002 and 9021 at 5%, ORS keeps the code the
+// catalogue classifier gives it (heading 3004 is 5% too), and imaging apparatus
+// and nicotine gum are outside its pharmacy scope.
+const APP_ONLY_RATES: HsnSeed[] = [
   { hsn: '3002', gst: 5, desc: 'Human/animal blood, antisera, vaccines, cultures of micro-organisms', category: 'medicine' },
-  { hsn: '3003', gst: 5, desc: 'Medicaments of two or more constituents, not in measured doses / not for retail', category: 'medicine' },
-  { hsn: '3004', gst: 5, desc: 'Medicaments (mixed or unmixed) in measured doses or retail packing', category: 'medicine' },
-  { hsn: '3005', gst: 5, desc: 'Wadding, gauze, bandages & similar dressings', category: 'consumable' },
-  { hsn: '3006', gst: 5, desc: 'Pharmaceutical goods — surgical catgut, blood-grouping reagents, etc.', category: 'consumable' },
-  // ── Specific tariff items that override the heading default ──
   { hsn: '30049010', gst: 5, desc: 'Oral Rehydration Salts (ORS)', category: 'medicine', treatment: 'taxable' },
-  { hsn: '30043110', gst: 5, desc: 'Insulin injections', category: 'medicine' },
-  // ── Medical devices / diagnostics / consumables. GST 2.0 cut virtually all of
-  //    Chapter 90 (and surgical gloves / diagnostic kits) from 12/18% to 5%. ──
-  { hsn: '9018', gst: 5, desc: 'Medical/surgical/dental instruments — syringes, needles, catheters', category: 'device' },
   { hsn: '9021', gst: 5, desc: 'Orthopaedic appliances, splints, implants, hearing aids', category: 'device' },
   { hsn: '9022', gst: 5, desc: 'X-ray / imaging apparatus & tubes', category: 'device' },
-  { hsn: '3822', gst: 5, desc: 'Diagnostic / laboratory reagents & in-vitro test kits', category: 'device' },
-  { hsn: '4015', gst: 5, desc: 'Surgical / examination gloves (vulcanised rubber)', category: 'consumable' },
-  // ── 18% slab — nutraceuticals & nicotine replacement (not "medicaments") ──
-  { hsn: '2106', gst: 18, desc: 'Food preparations / dietary supplements (nutraceuticals)', category: 'supplement' },
-  { hsn: '21069099', gst: 18, desc: 'Nutraceuticals / health supplements — other', category: 'supplement' },
   { hsn: '24039990', gst: 18, desc: 'Nicotine polacrilex (nicotine replacement gum)', category: 'supplement' },
 ];
+
+// 4-digit headings are defaults; a 6- or 8-digit code overrides its heading
+// (longest-prefix match).
+export const HSN_RATES: HsnSeed[] = [...CLIENT_HSN_MASTER, ...APP_ONLY_RATES];
+
+/**
+ * Heading defaults the workbook contradicts. It gives these headings no single
+ * rate — 2106 is 5% or nil by description, 3006 is 5%, 18% or nil, 4015 is 5%
+ * for surgical gloves and 18% for the rest — so a code under them that it does
+ * not list must be classified, not guessed (its rule 7). With the heading row
+ * off, such an item falls to the category default and is flagged for a rate.
+ * Switched off on every boot.
+ */
+export const WITHDRAWN_HEADING_DEFAULTS = ['2106', '3006', '4015'] as const;
 
 // Common medicines to tag in the platform DrugMaster catalog with a real HSN +
 // GST, so a catalog pick at inward carries both. Matched to an existing brand by
@@ -118,7 +120,11 @@ async function main() {
     });
     refUpserts += 1;
   }
-  console.log(`  HSN reference: ${refUpserts} rate(s) upserted`);
+  const withdrawn = await prisma.hsnGstRate.updateMany({
+    where: { hsnCode: { in: [...WITHDRAWN_HEADING_DEFAULTS] }, isActive: true },
+    data: { isActive: false },
+  });
+  console.log(`  HSN reference: ${refUpserts} rate(s) upserted, ${withdrawn.count} heading default(s) switched off`);
 
   // 2) Tag common medicines in the DrugMaster catalog with HSN + GST.
   //

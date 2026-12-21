@@ -1,0 +1,277 @@
+// M2 (HIP) callbacks. ABDM calls these; log the whole body first, then read it.
+import { AppError } from "@/shared/appError";
+import { Prisma } from "@prisma/client";
+import { prisma } from "../../../../config/database";
+
+type OnGenerateTokenBody = {
+  abhaAddress?: string;
+  linkToken?: string | null;                 // the link token (nullable on failure)
+  error?: { code?: string; message?: string } | null;
+  message?: string;
+  response?: { requestId?: string };         // echoes the generate-token REQUEST-ID
+};
+
+type OnCarecontextBody = {
+  abhaAddress?: string;
+  status?: string;                           // "Successfully Linked care context" | "Failed to link care context" | ...
+  error?: { code?: string; message?: string } | null;
+  message?: string;
+  response?: { requestId?: string };         // echoes the link/carecontext REQUEST-ID
+};
+
+
+type ContextOnNotifyBody = {
+  acknowledgement?: { status?: string };       // SUCCESS | ERRORED
+  error?: { code?: string; message?: string } | null;
+  response?: { requestId?: string };           // echoes the link/context/notify REQUEST-ID
+};
+
+type DiscoverBody = {
+  transactionId?: string;
+  patient?: {
+    id?: string;
+    verifiedIdentifiers?: { type?: string; value?: string }[];
+    unverifiedIdentifiers?: { type?: string; value?: string }[];
+    name?: string;
+    gender?: string;
+    yearOfBirth?: number;
+  };
+};
+
+
+type LinkInitBody = {
+  transactionId?: string;
+  abhaAddress?: string;
+  patient?: {
+    referenceNumber?: string;
+    display?: string;
+    careContexts?: { referenceNumber?: string; display?: string }[];
+    hiType?: string;
+    count?: number;
+  }[];
+  error?: { code?: string; message?: string } | null;
+};
+
+type ConsentHipNotifyBody = {
+  notification?: {
+    status?: string;                 // GRANTED | REVOKED | EXPIRED | DENIED
+    consentId?: string;
+    consentDetail?: {
+      schemaVersion?: string;
+      consentId?: string;
+      createdAt?: string;
+      patient?: { id?: string };
+      careContexts?: { patientReference?: string; careContextReference?: string }[];
+      purpose?: { text?: string; code?: string; refUri?: string | null };
+      hip?: { id?: string; name?: string; type?: string };
+      hiu?: { id?: string; name?: string; type?: string };
+      consentManager?: { id?: string };
+      requester?: { name?: string; identifier?: { value?: string; type?: string; system?: string } };
+      hiTypes?: string[];
+      permission?: {
+        accessMode?: string;
+        dateRange?: { from?: string; to?: string };
+        dataEraseAt?: string;
+        frequency?: { unit?: string; value?: number; repeats?: number };
+      };
+    };
+    signature?: string;
+    grantAcknowledgement?: boolean;
+  };
+  error?: { code?: string; message?: string } | null;
+  response?: { requestId?: string };   // echoes the consent notify REQUEST-ID
+};
+
+type HealthInformationRequestBody = {
+  transactionId?: string;
+  hiRequest?: {
+    consent?: { id?: string };
+    dateRange?: { from?: string; to?: string };
+    dataPushUrl?: string;
+    keyMaterial?: {
+      cryptoAlg?: string;
+      curve?: string;
+      dhPublicKey?: { expiry?: string; parameters?: string; keyValue?: string };
+      nonce?: string;
+    };
+  };
+};
+
+type LinkConfirmBody = {
+  confirmation?: {
+    token?: number;              // the OTP the patient entered
+    linkRefNumber?: string;      // ties back to the init step
+  };
+};
+
+
+const logAndAck = (tag: string, body: unknown) => {
+  console.log(`[ABDM ${tag}]`, JSON.stringify(body));
+  return { acknowledged: true };
+};
+
+export const onGenerateToken = async (data: OnGenerateTokenBody) => {
+  const linkToken = data.linkToken;
+  const abhaAddress = data.abhaAddress;
+
+  if (linkToken && abhaAddress) {
+    const patient = await prisma.patient.findFirst({ where: { abhaAddress } });
+    const expiry = new Date();
+    expiry.setMonth(expiry.getMonth() + 6);           
+
+    await prisma.abdmLinkToken.create({
+      data: {
+        abhaAddress,
+        patientId: patient?.id ?? null,               
+        linkToken,
+        expiry,
+      },
+    });
+  }
+  return logAndAck("m2 on-generate-token", data);
+};
+
+export const onCarecontext=async(data:OnCarecontextBody)=>{
+    const requestId=data.response?.requestId;
+    const status=data.error ? "FAILED" : (data.status ?? "LINKED");
+    if(requestId){
+      await prisma.abdmHipLinking.updateMany({
+        where:{requestId},
+        data:{status}
+      })
+    }
+    return logAndAck("m2 on-link-carecontext",data)
+}
+
+export const contextOnNotify=async(data:ContextOnNotifyBody)=>{
+    return logAndAck("m2 context-on-notify",data)
+}
+
+export const smsNotify=async(data:ContextOnNotifyBody)=>{
+    return logAndAck("m2 patient-sms-notify",data)
+}
+
+export const discover=async(data:DiscoverBody)=>{
+    const transactionId=data.transactionId;
+    const abhaAddress=data.patient?.id;
+    const patient=await prisma.patient.findFirst({where:{abhaAddress}});
+    const patientId=patient?.id;
+
+    if(transactionId && abhaAddress){
+      await prisma.abdmUserLinking.upsert({
+        where:{transactionId},
+        create:{
+          transactionId,
+          abhaAddress,
+          patientId,
+          status:"DISCOVERED"
+        },
+        update:{
+          abhaAddress,
+          patientId
+        }
+      })
+    }
+    return logAndAck("m2 care-context-discover",data)
+}
+
+export const linkInit=async(data:LinkInitBody)=>{
+    const transactionId=data.transactionId;
+    const status=data.error ? "FAILED" : "INITED";
+    if(transactionId){
+      await prisma.abdmUserLinking.updateMany({
+        where:{transactionId},
+        data:{
+          status,
+          abhaAddress:data.abhaAddress,        // same as discover; safe overwrite
+          careContexts:data.patient,           // chosen subset to link
+        }
+      })
+    }
+    return logAndAck("m2 link-care-context-init",data)
+}
+
+export const linkConfirm=async(data:LinkConfirmBody)=>{
+    return logAndAck("m2 link-care-context-confirm",data)
+}
+
+export const consentHipNotify=async(data:ConsentHipNotifyBody)=>{
+    const n   = data.notification;
+    const cd  = n?.consentDetail;
+
+    const consentId   = n?.consentId ?? cd?.consentId;
+    const abhaAddress = cd?.patient?.id;
+    const status      = n?.status;
+    const perm        = cd?.permission;
+    const toDate      = (s?: string) => (s ? new Date(s) : null);
+
+    if(consentId && abhaAddress){
+        const patient = await prisma.patient.findFirst({where:{abhaAddress}});
+        const values = {
+            status:           status ?? "GRANTED",
+            abhaAddress,
+            patientId:        patient?.id ?? null,
+            careContexts:     cd?.careContexts ?? [],
+            hiTypes:          cd?.hiTypes ?? [],
+            hiuId:            cd?.hiu?.id ?? "",
+            hipId:            cd?.hip?.id ?? "",
+            accessMode:       perm?.accessMode ?? null,
+            dateFrom:         toDate(perm?.dateRange?.from),
+            dateTo:           toDate(perm?.dateRange?.to),
+            dataEraseAt:      toDate(perm?.dataEraseAt),
+            frequency:        perm?.frequency ?? undefined,
+            purpose:          cd?.purpose ?? undefined,
+            requester:        cd?.requester ?? undefined,
+            consentManagerId: cd?.consentManager?.id ?? null,
+            signature:        n?.signature ?? null,
+            consentCreatedAt: toDate(cd?.createdAt),
+            raw:              cd ?? undefined,
+        };
+        await prisma.abdmDataSharingConsent.upsert({
+            where:  { consentId },
+            create: { consentId, ...values },
+            update: values,
+        });
+    }
+
+    return logAndAck("m2 consent-hip-notify",data)
+}
+
+export const healthInformationRequest=async(data:HealthInformationRequestBody)=>{
+    const transactionId=data.transactionId;
+    const consentId=data.hiRequest?.consent?.id;
+    const from=data.hiRequest?.dateRange?.from;
+    const to=data.hiRequest?.dateRange?.to;
+    const datapushURL=data.hiRequest?.dataPushUrl;
+    const keyMaterial=data.hiRequest?.keyMaterial;
+
+    if(transactionId && consentId && datapushURL && keyMaterial){
+      const values = {
+        consentId,
+        dataPushUrl:datapushURL,
+        dateFrom: from ? new Date(from) : null,
+        dateTo:   to ? new Date(to) : null,
+        keyMaterial: keyMaterial as Prisma.InputJsonValue,
+      };
+      await prisma.abdmHipDataRequest.upsert({
+        where:  { transactionId },
+        create: { transactionId, ...values },
+        update: values,
+      })
+    }
+    return logAndAck("m2 health-information-request",data)
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { prisma } from '../../config/database';
 import { taxResolverFor, billItemTaxFields } from '../gst/gst-resolver.service';
-import { issueDocumentForExistingBill } from '../billing/billing.service';
+import { createBill, finalizeBill, issueDocumentForExistingBill } from '../billing/billing.service';
+import { assertTaxedServicesHaveSac } from '../billing/billing.gst-checks';
 
 /** Medical and dental services — an OPD consultation, exempt. */
 const PORTAL_CONSULTATION_SAC = '999312';
@@ -17,6 +18,17 @@ import { commissionService } from '../commission/commission.service';
 import { settleGatewayPayment } from '../billing/billing.service';
 import { getAvailableSlots } from '../appointments/appointments.service';
 import { fullName } from '../../shared/person-name';
+import { REGISTRATION_FEE_REFERENCE_TYPE, registrationFeeTotals } from '../../shared/registration-fee';
+
+import { getRegistrationFeeSettings } from '../hospital-settings/hospital-settings.service';
+import {
+  publicResolution,
+  recordBilledResolution,
+  resolveConsultationFee,
+  snapshotRuleAtBooking,
+} from '../hospital-settings/follow-up-rules.service';
+import { consultationLineDescription } from '../../shared/follow-up-fee';
+import { profile } from 'console';
 
 // ────────────────────────────────────────────────────────────
 // MRN Generation (mirrors patients.service.ts)
@@ -351,7 +363,7 @@ export async function lookupHospital(userId: string, query: { code?: string; sea
   }
 
   const hospitals = await prisma.tenant.findMany({
-    where,
+    where:{...where,patients:{some:{userId}}},
     take: 10,
     select: {
       id: true,
@@ -570,7 +582,7 @@ export async function rejectConnection(
 // Internal: Create patient record in a hospital tenant
 // ────────────────────────────────────────────────────────────
 
-async function createPatientInTenant(userId: string, email: string, tenantId: string): Promise<string> {
+export async function createPatientInTenant(userId: string, email: string, tenantId: string): Promise<string> {
   // Check if patient already exists in this tenant by email
   const existingPatient = await prisma.patient.findFirst({
     where: { tenantId, email: { equals: email, mode: 'insensitive' } },
@@ -641,20 +653,27 @@ async function createPatientInTenant(userId: string, email: string, tenantId: st
 // Patient Portal Data Queries (updated to use connections)
 // ────────────────────────────────────────────────────────────
 
-export async function getPatientProfile(userId: string, email: string) {
+export async function getPatientProfile(userId: string, email: string, profileId?: string) {
+  const include = {
+    emergencyContacts: true,
+    allergies: true,
+    tenant: { select: { id: true, name: true, slug: true } },
+  };
+
+  if (profileId) {
+    const allowed = await resolvePatientIds(userId, email, undefined, profileId);
+    if (!allowed.includes(profileId)) return null;
+    return prisma.patient.findUnique({ where: { id: profileId }, include });
+  }
+
   const patients = await prisma.patient.findMany({
     where: { email: { equals: email, mode: 'insensitive' } },
-    include: {
-      emergencyContacts: true,
-      allergies: true,
-      tenant: { select: { id: true, name: true, slug: true } },
-    },
+    include,
     orderBy: { createdAt: 'desc' },
   });
-
-  if (patients.length === 0) return null;
-  return patients[0];
+  return patients[0] ?? null;
 }
+
 
 export async function getPatientAppointments(
   userId: string,
@@ -1106,9 +1125,11 @@ export async function markPatientOrderDoneExternally(
 
 // ── Patient-uploaded miscellaneous documents ────────────────
 
-export async function listMyDocuments(userId: string, email: string, tenantId?: string) {
-  const ids = await resolvePatientIds(userId, email, tenantId);
+export async function listMyDocuments(userId: string, email: string, tenantId?: string, profileId?: string) {
+  const ids = await resolvePatientIds(userId, email, tenantId, profileId);
   if (ids.length === 0) return [];
+
+
   return prisma.patientDocument.findMany({
     where: { patientId: { in: ids } },
     orderBy: { createdAt: 'desc' },
@@ -1121,9 +1142,27 @@ export async function createMyDocument(
   file: Express.Multer.File,
   data: { title?: string; documentType?: string; notes?: string },
   tenantId?: string,
+  profileId?: string
 ) {
-  const patientId = await resolvePrimaryPatientId(userId, email, tenantId);
-  if (!patientId) throw new Error('No patient record found');
+
+  const user=await prisma.user.findUnique({where:{id:userId}});
+  if(!user) throw new Error('User not found');
+  let patientId = await resolvePrimaryPatientId(userId, email, tenantId, profileId);
+  if (!patientId){
+    const patient = await prisma.patient.create({
+      data: {
+        tenantId: user!.tenantId,
+        userId,                            
+        isSelf: true,
+        relationship: 'self',
+        firstName: user?.firstName || 'Patient',   
+        lastName: user?.lastName ?? null,
+        phone: user?.phone ?? null,
+        mrn: await generateMRN(),
+      },
+    });
+    patientId=patient.id;
+  }
   const fileUrl = `/uploads/${file.filename}`;
   return prisma.patientDocument.create({
     data: {
@@ -1139,16 +1178,16 @@ export async function createMyDocument(
   });
 }
 
-export async function deleteMyDocument(userId: string, email: string, id: string) {
-  const ids = await resolvePatientIds(userId, email);
+export async function deleteMyDocument(userId: string, email: string, id: string,tenantId?: string, profileId?: string) {
+  const ids = await resolvePatientIds(userId, email, tenantId, profileId);
   const doc = await prisma.patientDocument.findFirst({ where: { id, patientId: { in: ids } } });
   if (!doc) throw new Error('Document not found');
   await prisma.patientDocument.delete({ where: { id } });
 }
 
 // Current medications — patient view (read-only, combined derived + manual)
-export async function listMyCurrentMedications(userId: string, email: string, tenantId?: string) {
-  const patientId = await resolvePrimaryPatientId(userId, email, tenantId);
+export async function listMyCurrentMedications(userId: string, email: string, tenantId?: string, profileId?: string) {
+  const patientId = await resolvePrimaryPatientId(userId, email, tenantId, profileId);
   if (!patientId) return { derived: [], manual: [] };
   const { getAllCurrentMedications } = await import('../medical-history/medical-history.service');
   return getAllCurrentMedications(patientId, tenantId);
@@ -1171,8 +1210,8 @@ export async function listMyCurrentMedications(userId: string, email: string, te
  * Deterministic order: the record that already carries personal history wins,
  * then the most recently updated, then the oldest by id as a stable tiebreak.
  */
-async function resolvePrimaryPatientId(userId: string, email: string, tenantId?: string) {
-  const ids = await resolvePatientIds(userId, email, tenantId);
+async function resolvePrimaryPatientId(userId: string, email: string, tenantId?: string, profileId?: string) {
+  const ids = await resolvePatientIds(userId, email, tenantId, profileId);
   if (ids.length === 0) return null;
   if (ids.length === 1) return ids[0];
 
@@ -1205,8 +1244,8 @@ async function resolveMyPersonPatientIds(userId: string, email: string) {
   return Array.from(new Set(sets.flat()));
 }
 
-export async function getMyPersonalHistory(userId: string, email: string, tenantId?: string) {
-  const patientId = await resolvePrimaryPatientId(userId, email, tenantId);
+export async function getMyPersonalHistory(userId: string, email: string, tenantId?: string, profileId?: string) {
+  const patientId = await resolvePrimaryPatientId(userId, email, tenantId, profileId);
   if (!patientId) return null;
   // Delegate to the clinical service so the portal and the doctor resolve the
   // SAME person and read the SAME record — the two must never disagree.
@@ -1214,9 +1253,25 @@ export async function getMyPersonalHistory(userId: string, email: string, tenant
   return getPersonalHistory(patientId);
 }
 
-export async function upsertMyPersonalHistory(userId: string, email: string, data: any, tenantId?: string) {
-  const patientId = await resolvePrimaryPatientId(userId, email, tenantId);
-  if (!patientId) throw new Error('No patient record found');
+export async function upsertMyPersonalHistory(userId: string, email: string, data: any, tenantId?: string, profileId?: string) {
+  const user=await prisma.user.findUnique({where:{id:userId}});
+  if(!user) throw new Error('User not found');
+  let patientId = await resolvePrimaryPatientId(userId, email, tenantId, profileId);
+  if (!patientId) {
+   const patient = await prisma.patient.create({
+    data: {
+      tenantId: user!.tenantId,
+      userId,                            
+      isSelf: true,
+      relationship: 'self',
+      firstName: user?.firstName || 'Patient',   
+      lastName: user?.lastName ?? null,
+      phone: user?.phone ?? null,
+      mrn: await generateMRN(),
+    },
+  });
+    patientId=patient.id;
+  }
   const { upsertPersonalHistory } = await import('../medical-history/medical-history.service');
   return upsertPersonalHistory(patientId, userId, data);
 }
@@ -1283,8 +1338,8 @@ export async function deleteMyAllergy(userId: string, email: string, id: string)
   return deleteAllergy(entry.patientId, id);
 }
 
-export async function getPatientDischargeSummaries(userId: string, email: string) {
-  const patientIds = await resolvePatientIds(userId, email);
+export async function getPatientDischargeSummaries(userId: string, email: string,profileId?: string) {
+  const patientIds = await resolvePatientIds(userId, email, undefined, profileId);
   const { getPublishedDischargeSummariesForPatients } = await import('../mrd/mrd.service');
   return getPublishedDischargeSummariesForPatients(patientIds);
 }
@@ -1804,21 +1859,12 @@ export async function getPatientBills(
     take: query.limit || 30,
     include: {
       patient: { select: { id: true, mrn: true, firstName: true, lastName: true, tenant: { select: { id: true, name: true } } } },
-      // The tax the patient was actually charged, per line. A bill that shows a
-      // total and no GST leaves them unable to check what they paid — and for a
-      // hospital most lines are EXEMPT, which is worth them seeing rather than
-      // assuming tax is hidden somewhere in the figure.
       billItems: {
         select: {
           id: true, description: true, quantity: true, unitPrice: true, totalAmount: true,
           hsnSacCode: true, gstTreatment: true, taxPercent: true,
           taxableValue: true, taxAmount: true,
           cgstAmount: true, sgstAmount: true, igstAmount: true,
-          // The engine's own words for why this line was taxed as it was.
-          // Section 15's control for "a patient questions the GST on their
-          // bill": every line carries the reason, so the counter can answer
-          // without calling accounts — and so can the patient, on their own
-          // screen, without calling the counter.
           taxReason: true,
         },
       },
@@ -1840,15 +1886,9 @@ function timeToDate(time: string): Date {
   return new Date(`1970-01-01T${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:00.000Z`);
 }
 
-// ────────────────────────────────────────────────────────────
-// Appointment Booking (Patient Side)
-// ────────────────────────────────────────────────────────────
 
-/**
- * List all active hospitals for patient to book appointments.
- */
 export async function getAllHospitalsForBooking(
-  query: { search?: string; page?: number; limit?: number } = {},
+  userId:string,query: { search?: string; page?: number; limit?: number } = {},
 ) {
   const limit = query.limit || 10;
   const page = query.page || 1;
@@ -1870,7 +1910,7 @@ export async function getAllHospitalsForBooking(
 
   const [hospitals, total] = await Promise.all([
     prisma.tenant.findMany({
-      where,
+      where:{...where,patients:{some:{userId}}},
       skip,
       take: limit,
       select: {
@@ -1893,14 +1933,6 @@ export async function getAllHospitalsForBooking(
   return { data: hospitals, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
 }
 
-/**
- * List doctors available in a hospital for the patient to book with.
- * No connection required — open booking.
- *
- * If users with the "doctor" role exist but lack a DoctorProfile row,
- * a profile is auto-created so they appear in booking and downstream
- * slot / appointment flows work (Appointment.doctorId → DoctorProfile).
- */
 export async function getDoctorsForBooking(
   userId: string,
   tenantId: string,
@@ -2194,6 +2226,9 @@ export async function bookAppointmentAsPatient(
     },
   });
 
+  // The follow-up rule in force now is the one this visit will be billed under.
+  await snapshotRuleAtBooking(tenantId, { id: appointment.id, doctorId: data.doctorId }, doctor);
+
   // A booking made in the portal used to reach the hospital silently — nothing
   // told the doctor or the desk it had happened, so it was found only by
   // someone refreshing a list. The doctor holds the slot; the desk takes the
@@ -2356,6 +2391,72 @@ async function generateBillNumber(_tenantId: string): Promise<string> {
 }
 
 /**
+ * What a portal booking costs. With no follow-up rule set the portal charges
+ * the doctor's fee, as it always has; under a rule it follows the same resolver
+ * as the desk (gap #019).
+ */
+function priceAppointmentForPortal(appointment: {
+  id: string;
+  tenantId: string;
+  patientId: string;
+  doctorId: string;
+  consultationType?: string | null;
+  appointmentDate?: Date | null;
+  createdAt?: Date | null;
+  doctor: { consultationFee: unknown; freeFollowUpDays?: number | null; departmentId?: string | null };
+}) {
+  return resolveConsultationFee(
+    appointment.tenantId,
+    {
+      appointmentId: appointment.id,
+      patientId: appointment.patientId,
+      doctorId: appointment.doctorId,
+      consultationType: appointment.consultationType,
+      date: appointment.appointmentDate,
+      createdAt: appointment.createdAt,
+      doctor: appointment.doctor,
+    },
+    { ungoverned: 'list_fee' },
+  );
+}
+
+/**
+ * Gap #019: what booking WOULD cost this patient, before they book. Priced for
+ * the caller's own record at that hospital only; nobody else's history is used.
+ */
+export async function getConsultationQuote(
+  userId: string,
+  email: string,
+  tenantId: string,
+  query: { doctorId: string; date?: string },
+) {
+  const doctor = await prisma.doctorProfile.findFirst({
+    where: { id: query.doctorId, tenantId, isAvailable: true },
+    select: { consultationFee: true, freeFollowUpDays: true, departmentId: true },
+  });
+  if (!doctor) throw AppError.notFound('Doctor not found');
+
+  // The record `bookAppointmentAsPatient` would book against.
+  const [connected] = await findConnectedPatients(userId, tenantId);
+  const patientId =
+    connected?.id ??
+    (
+      await prisma.patient.findFirst({
+        where: { tenantId, email: { equals: email, mode: 'insensitive' } },
+        select: { id: true },
+      })
+    )?.id ??
+    null;
+
+  const resolution = await resolveConsultationFee(
+    tenantId,
+    { patientId, doctorId: query.doctorId, date: query.date ?? null, doctor },
+    { ungoverned: 'list_fee' },
+  );
+  return publicResolution(resolution);
+}
+
+/**
  * Create a Razorpay order so the patient can pay online for a booked appointment.
  * Creates a Bill + BillItem + Payment + PaymentTransfer in one go.
  */
@@ -2378,13 +2479,6 @@ export async function createPatientPaymentOrder(
   });
   if (!appointment) throw AppError.notFound('Appointment not found');
 
-  const consultationFee = appointment.doctor.consultationFee
-    ? Number(appointment.doctor.consultationFee)
-    : 0;
-  if (consultationFee <= 0) {
-    throw AppError.badRequest('No consultation fee for this doctor');
-  }
-
   const tenantId = appointment.tenantId;
 
   // Verify hospital has bank linked
@@ -2401,7 +2495,29 @@ export async function createPatientPaymentOrder(
       billItems: { some: { referenceType: 'appointment', referenceId: appointment.id } },
       status: { in: ['pending', 'partially_paid'] },
     },
+    include: {
+      billItems: {
+        where: { referenceType: 'appointment', referenceId: appointment.id },
+        select: { totalAmount: true },
+      },
+    },
   });
+
+  // A bill already raised keeps its price; otherwise the hospital's follow-up
+  // rules decide it. The client never sends an amount.
+  const resolution = await priceAppointmentForPortal(appointment);
+  const billedFee = existingBill?.billItems?.[0]?.totalAmount;
+  const consultationFee =
+    billedFee === undefined || billedFee === null
+      ? resolution.fee
+      : Math.min(Number(billedFee), Number(existingBill?.balanceDue ?? billedFee));
+  if (consultationFee <= 0) {
+    throw AppError.badRequest(
+      resolution.isFreeFollowUp
+        ? 'This follow-up is free — there is nothing to pay'
+        : 'No consultation fee for this doctor',
+    );
+  }
 
   let billId: string;
 
@@ -2436,7 +2552,7 @@ export async function createPatientPaymentOrder(
         generatedBy: userId,
         billItems: {
           create: {
-            description: 'Consultation Fee',
+            description: consultationLineDescription(resolution, 'Consultation Fee'),
             category: 'consultation',
             quantity: 1,
             unitPrice: consultationFee,
@@ -2454,6 +2570,7 @@ export async function createPatientPaymentOrder(
     // passes through `finalizeBill` and carried no document type and no invoice
     // number. Best effort — the booking must not fail over a series read.
     await issueDocumentForExistingBill(tenantId, bill.id);
+    await recordBilledResolution(tenantId, appointment, bill.id, resolution);
   }
 
   // Commission calculation
@@ -2684,9 +2801,6 @@ export async function confirmFrontdeskPayment(
   if (!appointment) throw AppError.notFound('Appointment not found');
 
   const tenantId = appointment.tenantId;
-  const consultationFee = appointment.doctor.consultationFee
-    ? Number(appointment.doctor.consultationFee)
-    : 0;
 
   // Check if a bill already exists for this appointment
   const existingBill = await prisma.bill.findFirst({
@@ -2703,7 +2817,11 @@ export async function confirmFrontdeskPayment(
 
   // Create a pending bill for front desk collection
   const billNumber = await generateBillNumber(tenantId);
-  const amount = consultationFee > 0 ? consultationFee : 0;
+  const resolution = await priceAppointmentForPortal(appointment);
+  const amount = resolution.fee > 0 ? resolution.fee : 0;
+  // A free follow-up has nothing to collect, so it must not wait in the desk's
+  // "pending payment" queue — the same as a waived follow-up booked at the desk.
+  const billStatus = resolution.isFreeFollowUp && amount === 0 ? 'paid' : 'pending';
   const portalConsultationTax = billItemTaxFields(
     (await taxResolverFor(tenantId)).price(
       { kind: 'consultation', sacCode: PORTAL_CONSULTATION_SAC },
@@ -2725,11 +2843,11 @@ export async function confirmFrontdeskPayment(
       patientPayableAmount: amount,
       amountPaid: 0,
       balanceDue: amount,
-      status: 'pending',
+      status: billStatus,
       generatedBy: userId,
       billItems: {
         create: {
-          description: 'Consultation Fee (Pay at Front Desk)',
+          description: consultationLineDescription(resolution, 'Consultation Fee (Pay at Front Desk)'),
           category: 'consultation',
           quantity: 1,
           unitPrice: amount,
@@ -2746,11 +2864,119 @@ export async function confirmFrontdeskPayment(
   // Same as the portal path above: created already-payable, so nothing else
   // would ever have named or numbered it.
   await issueDocumentForExistingBill(tenantId, bill.id);
+  await recordBilledResolution(tenantId, appointment, bill.id, resolution);
 
   logger.info({ appointmentId: data.appointmentId, billId: bill.id }, 'Frontdesk payment bill created');
 
   // Confirm appointment (pending_payment → booked)
   await confirmAppointmentPayment(data.appointmentId, 'frontdesk');
 
-  return { billId: bill.id, status: 'pending' };
+  return {
+    billId: bill.id,
+    status: billStatus,
+    amount,
+    isFreeFollowUp: resolution.isFreeFollowUp,
+    label: resolution.label,
+  };
 }
+
+
+export const registrationFees=async(userId:string,tenantSlug:string)=>{
+  const tenant=await prisma.tenant.findUnique({where:{slug:tenantSlug}});
+  if(!tenant)throw new AppError('Tenant not found',404);
+
+  const user=await prisma.user.findUnique({where:{id:userId}});
+  if(!user)throw new AppError('User not found',404);
+
+  let patient=await prisma.patient.findFirst({where:{userId, tenantId:tenant.id}});
+  if (!patient) {
+  if (!tenantSlug || tenantSlug === '__platform__') {
+    throw new AppError('patient not found', 404);
+  }
+  await createPatientInTenant(userId, user.email, tenant.id);
+  patient = await prisma.patient.findFirst({ where: { userId, tenantId: tenant.id } });
+}
+  if (!patient) throw new AppError('patient not found', 404);
+
+  const registrationFee = await getRegistrationFeeSettings(tenant.id);
+  if (!registrationFee.enabled || registrationFee.amount <= 0) {
+    return { billId: null as string | null, status: 'not_required' as const };
+  }
+
+  const existing = await prisma.billItem.findFirst({
+    where: {
+      referenceType: REGISTRATION_FEE_REFERENCE_TYPE,
+      bill: { tenantId: tenant.id, patientId: patient?.id, status: { notIn: ['cancelled', 'refunded'] } },
+    },
+  });
+  if (existing) {
+    return  createPatientBillPaymentOrder(userId,user.email,{billId:existing.billId});
+  }
+
+  const totals = registrationFeeTotals(registrationFee);
+  const resolver = await taxResolverFor(tenant.id);
+  const tax = resolver.price(
+    {
+      kind: 'registration',
+      sacCode: registrationFee.sacCode ?? null,
+      itemRatePercent: registrationFee.gstRatePercent,
+      itemTreatment: registrationFee.gstRatePercent > 0 ? 'taxable' : 'exempt',
+      itemApproved: true,
+    },
+    { unitPrice: totals.unitPrice, quantity: 1 },
+  );
+  // #264: refused before a bill exists. Afterwards it would be a draft the next
+  // attempt finds, and cannot pay. The patient cannot set a code, so they are
+  // told what they CAN do; the service and the fix are in the hospital's report.
+  try {
+    assertTaxedServicesHaveSac(
+      [{ description: registrationFee.label, category: 'registration', ...billItemTaxFields(tax) }],
+      resolver.profile?.registered ?? false,
+    );
+  } catch (err) {
+    logger.warn({ tenantId: tenant.id, err }, 'Portal registration fee refused — no SAC code');
+    throw AppError.conflict(
+      'The registration fee cannot be paid online right now. Please pay it at the hospital front desk.',
+      'SAC_REQUIRED',
+    );
+  }
+
+  const newBill = await createBill(tenant.id, userId, { patientId: patient.id });
+  await prisma.billItem.create({
+    data: {
+      billId: newBill.id,
+      description: registrationFee.label,
+      category: 'registration',
+      quantity: 1,
+      unitPrice: totals.unitPrice,
+      discountPercent: 0,
+      discountAmount: 0,
+      ...billItemTaxFields(tax),
+      referenceType: REGISTRATION_FEE_REFERENCE_TYPE,
+      referenceId: patient?.id,
+    },
+  });
+
+  await finalizeBill(tenant.id, userId, newBill.id);
+  return createPatientBillPaymentOrder(userId,user.email,{billId:newBill.id});
+};
+
+export const updateProfile=async(tenantId:string,userId:string,patientId:string,data:{firstName?:string,lastName?:string,phone?:string,email?:string})=>{
+  const user=await prisma.user.findUnique({where:{id:userId}});
+  if(!user)throw new AppError('User not found',404);
+
+  const allowed = await resolvePatientIds(userId, user.email, undefined, patientId);
+  if (!allowed.includes(patientId)) throw new AppError('Profile not found', 404);
+
+  const updatedUser=await prisma.patient.update({
+    where:{id:patientId},
+    data:{
+      firstName:data.firstName,
+      lastName:data.lastName,
+      // phone is the login identity — not editable here; changing it needs an OTP-verified flow.
+      email:data.email,
+    }
+  });
+
+  return updatedUser;
+};

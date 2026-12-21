@@ -10,7 +10,6 @@ export const createDoctorProfileSchema = z.object({
     experience: z.number().int().min(0).max(70).optional(),
     registrationNumber: z.string().min(1, 'Registration number is required').max(100),
     consultationFee: z.number().positive('Consultation fee must be positive'),
-    followUpFee: z.number().positive('Follow-up fee must be positive').optional(),
     bio: z.string().max(2000).optional(),
     isActive: z.boolean().default(true),
   }),
@@ -268,8 +267,41 @@ export const getAppointmentsQuerySchema = z.object({
     type: z
       .enum(['consultation', 'follow_up', 'emergency', 'procedure', 'telemedicine'])
       .optional(),
+    // Referral report (gap 334): only visits whose patient has a referral source.
+    referred: z
+      .enum(['true', 'false'])
+      .transform((v) => v === 'true')
+      .optional(),
   }),
 });
+
+/**
+ * Gap 331: what booking WOULD charge, before the appointment exists — so the
+ * payment step shows the waived follow-up / registration fee the bill will
+ * carry, not the doctor's list fee. `patientId` is absent for a patient the
+ * desk is registering in the same step.
+ */
+export const bookingChargePreviewSchema = z.object({
+  query: z.object({
+    doctorId: z.string().uuid('Invalid doctor ID'),
+    patientId: z.string().uuid('Invalid patient ID').optional(),
+    type: z
+      .enum(['consultation', 'follow_up', 'emergency', 'procedure', 'telemedicine'])
+      .default('consultation'),
+    chargeRegistrationFee: z
+      .enum(['true', 'false'])
+      .transform((v) => v === 'true')
+      .optional(),
+    /** The day of the visit; the follow-up days are counted to it. Today if absent. */
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
+      .refine((v) => !isNaN(Date.parse(v)), { message: 'Invalid date' })
+      .optional(),
+  }),
+});
+
+export type BookingChargePreviewQuery = z.infer<typeof bookingChargePreviewSchema>['query'];
 
 export const getDoctorProfilesQuerySchema = z.object({
   query: paginationSchema.extend({

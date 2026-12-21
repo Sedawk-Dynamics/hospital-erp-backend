@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database';
 import { taxResolverFor, billItemTaxFields } from '../gst/gst-resolver.service';
+import { assertTaxedServicesHaveSac } from '../billing/billing.gst-checks';
 
 /** Medical and dental services — what an OPD consultation is, and exempt. */
 const CONSULTATION_SAC = '999312';
@@ -15,6 +16,16 @@ import {
   getRegistrationFeeSettings,
   getPatientVisitStatus,
 } from '../hospital-settings/hospital-settings.service';
+import {
+  billedResolutions,
+  canEditFollowUpRules,
+  recordBilledResolution,
+  resolveConsultationFee,
+  saveDoctorFreeDays,
+  snapshotRuleAtBooking,
+  type SettingsActor,
+} from '../hospital-settings/follow-up-rules.service';
+import { consultationLineDescription, type FeeResolution } from '../../shared/follow-up-fee';
 
 /** Money to paise — bills must not carry floating-point dust. */
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -32,9 +43,11 @@ import type {
   GetDoctorProfilesQuery,
   RescheduleAppointmentInput,
   FrontdeskCheckoutInput,
+  BookingChargePreviewQuery,
 } from './appointments.validation';
 import { createPayment, recalculateBillTotalsPublic } from '../billing/billing.service';
 import { createBillInSeriesWithRetry } from '../../shared/bill-number';
+import { istDateStr, istMinutesOfDay, istDayStart, istDayEnd } from '../../shared/date.utils';
 
 // Valid status transitions
 const STATUS_TRANSITIONS: Record<string, string[]> = {
@@ -316,7 +329,7 @@ function parseProgressNoteContent(content: string | null | undefined): {
   followUpNotes: string;
   referralNotes: string;
   impression: string;
-} {
+} { 
   const empty = {
     chiefComplaint: '',
     generalExamination: '',
@@ -436,9 +449,13 @@ export async function updateDoctorProfile(
     bio?: string;
     isAvailable?: boolean;
     departmentId?: string;
-    /** Days after a paid consultation in which a return visit is free. */
+    /**
+     * Days after a paid consultation in which a return visit is free. A price
+     * setting: only the Hospital Admin may change it (gap #019).
+     */
     freeFollowUpDays?: number | null;
   },
+  actor?: SettingsActor,
 ) {
   const doctor = await prisma.doctorProfile.findFirst({
     where: { id, tenantId },
@@ -457,12 +474,16 @@ export async function updateDoctorProfile(
   if (data.bio !== undefined) patch.bio = data.bio;
   if (data.isAvailable !== undefined) patch.isAvailable = data.isAvailable;
   if (data.departmentId !== undefined) patch.departmentId = data.departmentId;
-  if (data.freeFollowUpDays !== undefined) {
-    // Clamped: a negative window is meaningless and a huge one would silently
-    // make every consultation free. 0/null both mean "no free follow-up".
-    const n = Number(data.freeFollowUpDays);
-    patch.freeFollowUpDays =
-      Number.isFinite(n) && n > 0 ? Math.min(365, Math.trunc(n)) : null;
+
+  // Anyone else's free days are dropped and the rest of their edit is saved:
+  // the schedule screen sends the whole form, and a receptionist correcting a
+  // qualification should not be refused over a field they did not touch.
+  if (data.freeFollowUpDays !== undefined && canEditFollowUpRules(actor)) {
+    const raw = data.freeFollowUpDays as number | string | null;
+    const freeDays = raw === null || raw === '' ? null : Number(raw);
+    if (freeDays !== (doctor.freeFollowUpDays ?? null)) {
+      await saveDoctorFreeDays(tenantId, actor!, id, freeDays);
+    }
   }
 
   const updated = await prisma.doctorProfile.update({
@@ -851,6 +872,12 @@ function toDbTime(hhmm: string): Date {
   return new Date(`1970-01-01T${hhmm}:00.000Z`);
 }
 
+/** "HH:MM" → minutes since midnight. */
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
 function normalizeDate(d: string | Date): Date {
   const r = new Date(d);
   r.setUTCHours(0, 0, 0, 0);
@@ -1075,7 +1102,9 @@ export async function getAvailableSlots(tenantId: string, doctorId: string, date
   }
 
   const targetDate = normalizeDate(date);
-  const dayOfWeek = new Date(date).getDay();
+  // The date is a calendar date stored at UTC midnight, so read its weekday in
+  // UTC — getDay() would follow the host's zone.
+  const dayOfWeek = targetDate.getUTCDay();
 
   // 1. Date-specific override takes precedence over the weekly recurring schedule.
   const override = await prisma.doctorScheduleOverride.findUnique({
@@ -1167,11 +1196,19 @@ export async function getAvailableSlots(tenantId: string, doctorId: string, date
   const pad2 = (n: number) => n.toString().padStart(2, '0');
   const fmt = (mins: number) => `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
 
+  // Gap 330: "now" is the hospital's clock (IST), not the server's. Shift times
+  // are IST wall-clock values, so compare them with IST minutes-of-day. A slot
+  // that has already ENDED is past; one still running stays bookable.
+  const slotDay = targetDate.toISOString().slice(0, 10);
+  const todayIST = istDateStr();
+  const nowMinIST = slotDay === todayIST ? istMinutesOfDay() : slotDay < todayIST ? Infinity : -1;
+
   const slots: Array<{
     startTime: string;
     endTime: string;
     available: boolean;
     onLeave?: boolean;
+    past?: boolean;
   }> = [];
 
   // Generate slots for every shift (date-override or weekly recurring)
@@ -1195,11 +1232,14 @@ export async function getAvailableSlots(tenantId: string, doctorId: string, date
         (br) => slotStartMin < br.endMin && slotEndMin > br.startMin,
       );
 
+      const isPast = slotEndMin <= nowMinIST;
+
       slots.push({
         startTime: fmt(slotStartMin),
         endTime: fmt(slotEndMin),
-        available: !isBooked && !onLeave,
+        available: !isBooked && !onLeave && !isPast,
         ...(onLeave ? { onLeave: true } : {}),
+        ...(isPast ? { past: true } : {}),
       });
 
       cur += slotDuration;
@@ -1241,11 +1281,16 @@ export async function bookAppointment(tenantId: string, data: BookAppointmentInp
   const appointmentDate = new Date(data.appointmentDate);
   appointmentDate.setUTCHours(0, 0, 0, 0);
 
-  // Prevent booking in the past
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (appointmentDate < today) {
+  // Prevent booking in the past — by the hospital's (IST) calendar and clock.
+  // The UTC date lags IST until 05:30, and an ended slot today is just as past
+  // as yesterday (gap 330).
+  const apptDay = appointmentDate.toISOString().slice(0, 10);
+  const todayIST = istDateStr();
+  if (apptDay < todayIST) {
     throw AppError.badRequest('Cannot book an appointment in the past');
+  }
+  if (apptDay === todayIST && hhmmToMinutes(data.endTime) <= istMinutesOfDay()) {
+    throw AppError.badRequest('This time slot has already ended — pick a later one');
   }
 
   // Check for doctor leave on this date
@@ -1304,6 +1349,9 @@ export async function bookAppointment(tenantId: string, data: BookAppointmentInp
     // Within 30 days → review/revisit; otherwise → new cycle (old returning)
     visitType = daysSinceLast <= 30 ? 'revisit' : 'new';
   }
+  // Gap 333: the desk booked a follow-up, so it is a return visit whatever the
+  // history lookup guessed — the patient file showed it as "New".
+  if (data.type === 'follow_up') visitType = 'revisit';
 
   const appointment = await prisma.appointment.create({
     data: {
@@ -1345,6 +1393,9 @@ export async function bookAppointment(tenantId: string, data: BookAppointmentInp
     `;
   }
 
+  // The follow-up rule in force now is the one this visit will be billed under.
+  await snapshotRuleAtBooking(tenantId, { id: appointment.id, doctorId: data.doctorId }, doctor);
+
   logger.info(
     { tenantId, appointmentId: appointment.id, doctorId: data.doctorId, patientId: data.patientId },
     'Appointment booked',
@@ -1356,7 +1407,8 @@ export async function bookAppointment(tenantId: string, data: BookAppointmentInp
  * Get appointment statistics for a given date (or today).
  */
 export async function getAppointmentStats(tenantId: string, date?: string) {
-  const targetDate = date ? new Date(date) : new Date();
+  // Default to TODAY IN IST — the UTC date is still yesterday before 05:30 IST.
+  const targetDate = new Date(date || istDateStr());
   const dayStart = new Date(targetDate);
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayEnd = new Date(targetDate);
@@ -1385,6 +1437,101 @@ export async function getAppointmentStats(tenantId: string, date?: string) {
   };
 }
 
+// ------------------------------------------------------------
+// Referral revenue (gap 334)
+// ------------------------------------------------------------
+
+/** Bills that never became revenue: an unfinalised draft, or a cancelled bill. */
+const NON_REVENUE_BILL_STATUSES = ['draft', 'cancelled'];
+const COUNTED_REFUND_STATUSES = ['approved', 'processed'];
+
+/**
+ * Gap 334: the revenue a referred visit brought in — its NET BILLED amount.
+ *
+ * Basis: every finalised bill linked to the appointment (status pending,
+ * partially paid, paid or refunded; never draft or cancelled), at its total
+ * after concessions and tax, less refunds that were approved or processed.
+ * It is billed revenue, not cash: an unpaid bill still counts, because the
+ * referral produced it. Each bill counts once, and never below zero.
+ */
+export function netReferralRevenue(
+  bills: Array<{ status: string; totalAmount: unknown; refunds?: Array<{ amount: unknown; status?: string }> }>,
+): number {
+  let total = 0;
+  for (const b of bills) {
+    if (NON_REVENUE_BILL_STATUSES.includes(String(b.status))) continue;
+    const refunded = (b.refunds ?? [])
+      .filter((r) => !r.status || COUNTED_REFUND_STATUSES.includes(String(r.status)))
+      .reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+    total += Math.max(0, Number(b.totalAmount ?? 0) - refunded);
+  }
+  return Math.round(total * 100) / 100;
+}
+
+/**
+ * Net billed revenue per appointment. A bill belongs to the appointment when
+ * it carries the appointment's consultation line (BillItem referenceType
+ * 'appointment') or was raised on the visit opened from it (Bill.visitId →
+ * Visit.appointmentId) — e.g. the lab or pharmacy charges of that visit.
+ */
+export async function getReferralRevenue(tenantId: string, appointmentIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (appointmentIds.length === 0) return out;
+
+  const [items, visits] = await Promise.all([
+    prisma.billItem.findMany({
+      where: { referenceType: 'appointment', referenceId: { in: appointmentIds }, bill: { tenantId } },
+      select: { billId: true, referenceId: true },
+    }),
+    prisma.visit.findMany({
+      where: { tenantId, appointmentId: { in: appointmentIds } },
+      select: { id: true, appointmentId: true },
+    }),
+  ]);
+
+  const billToAppointment = new Map<string, string>();
+  for (const i of items ?? []) {
+    if (i.referenceId && !billToAppointment.has(i.billId)) billToAppointment.set(i.billId, i.referenceId);
+  }
+  const visitToAppointment = new Map<string, string>();
+  for (const v of visits ?? []) if (v.appointmentId) visitToAppointment.set(v.id, v.appointmentId);
+
+  const billIds = [...billToAppointment.keys()];
+  const visitIds = [...visitToAppointment.keys()];
+  if (billIds.length === 0 && visitIds.length === 0) return out;
+
+  const bills = await prisma.bill.findMany({
+    where: {
+      tenantId,
+      status: { notIn: NON_REVENUE_BILL_STATUSES as any },
+      OR: [
+        ...(billIds.length ? [{ id: { in: billIds } }] : []),
+        ...(visitIds.length ? [{ visitId: { in: visitIds } }] : []),
+      ],
+    },
+    select: {
+      id: true,
+      status: true,
+      totalAmount: true,
+      visitId: true,
+      refunds: { where: { status: { in: COUNTED_REFUND_STATUSES as any } }, select: { amount: true, status: true } },
+    },
+  });
+
+  const byAppointment = new Map<string, typeof bills>();
+  for (const b of bills ?? []) {
+    const apptId = billToAppointment.get(b.id) ?? (b.visitId ? visitToAppointment.get(b.visitId) : undefined);
+    if (!apptId) continue;
+    const list = byAppointment.get(apptId) ?? [];
+    list.push(b);
+    byAppointment.set(apptId, list);
+  }
+  for (const [apptId, list] of byAppointment) {
+    out.set(apptId, netReferralRevenue(list.map((b) => ({ ...b, status: String(b.status) }))));
+  }
+  return out;
+}
+
 /**
  * Get paginated list of appointments with filters.
  */
@@ -1401,11 +1548,13 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
     dayEnd.setUTCHours(23, 59, 59, 999);
     where.appointmentDate = { gte: dayStart, lte: dayEnd };
   } else {
+    // IST day bounds, end date inclusive (gap 359). appointmentDate is a
+    // calendar date at UTC midnight, which these bounds contain exactly.
     if (query.fromDate) {
-      where.appointmentDate = { ...where.appointmentDate, gte: new Date(query.fromDate) };
+      where.appointmentDate = { ...where.appointmentDate, gte: istDayStart(query.fromDate) };
     }
     if (query.toDate) {
-      where.appointmentDate = { ...where.appointmentDate, lte: new Date(query.toDate) };
+      where.appointmentDate = { ...where.appointmentDate, lte: istDayEnd(query.toDate) };
     }
   }
 
@@ -1428,6 +1577,16 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
   // consultationType at booking). Used by the Referral / follow-up report.
   if ((query as any).type) where.consultationType = (query as any).type;
 
+  // Gap 334: the Referral report lists visits that have a recorded referral
+  // source (the patient's "Referred by"), not every follow-up.
+  if ((query as any).referred === true || (query as any).referred === 'true') {
+    where.AND = [
+      ...(where.AND ?? []),
+      { patient: { referredBy: { not: null } } },
+      { NOT: { patient: { referredBy: '' } } },
+    ];
+  }
+
   if ((query as any).search) {
     const s = (query as any).search;
     where.patient = {
@@ -1447,7 +1606,7 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
       take,
       include: {
         patient: {
-          select: { id: true, mrn: true, firstName: true, lastName: true, phone: true, gender: true, dateOfBirth: true, isNew: true },
+          select: { id: true, mrn: true, firstName: true, lastName: true, phone: true, gender: true, dateOfBirth: true, isNew: true, referredBy: true },
         },
         doctor: {
           include: {
@@ -1469,6 +1628,7 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
         where: { referenceType: 'appointment', referenceId: { in: appointmentIds } },
         select: {
           referenceId: true,
+          totalAmount: true,
           bill: {
             select: {
               id: true,
@@ -1489,11 +1649,19 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
     : [];
 
   const billMap = new Map<string, typeof billItems[number]['bill']>();
+  const consultationAmounts = new Map<string, number>();
   for (const bi of billItems) {
     if (bi.referenceId && !billMap.has(bi.referenceId)) {
       billMap.set(bi.referenceId, bi.bill);
+      consultationAmounts.set(bi.referenceId, Number(bi.totalAmount ?? 0));
     }
   }
+  // Gap 331/019: how the consultation was priced, as recorded on billing.
+  const pricing = await billedResolutions(tenantId, [...billMap.keys()]);
+
+  // Gap 334: the Referral report shows what each referred visit earned.
+  const isReferralReport = (query as any).referred === true || (query as any).referred === 'true';
+  const referralRevenue = isReferralReport ? await getReferralRevenue(tenantId, appointmentIds) : null;
 
   const appointments = rawAppointments.map((a) => {
     const bill = billMap.get(a.id);
@@ -1527,6 +1695,7 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
 
     return {
       ...a,
+      ...(referralRevenue ? { referralRevenue: referralRevenue.get(a.id) ?? 0 } : {}),
       paymentInfo: bill
         ? {
             billId: bill.id,
@@ -1536,6 +1705,10 @@ export async function getAppointments(tenantId: string, query: GetAppointmentsQu
             amountPaid: Number(bill.amountPaid),
             balanceDue: Number(bill.balanceDue),
             paymentStatus,
+            // The consultation line alone; the bill may carry the registration fee too.
+            consultationAmount: consultationAmounts.get(a.id) ?? 0,
+            isFreeFollowUp: pricing.get(a.id)?.isFreeFollowUp ?? paymentStatus === 'waived',
+            feeLabel: pricing.get(a.id)?.label ?? null,
           }
         : null,
     };
@@ -1721,9 +1894,8 @@ export async function rescheduleAppointment(
   const appointmentDate = new Date(data.appointmentDate);
   appointmentDate.setUTCHours(0, 0, 0, 0);
 
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (appointmentDate < today) {
+  // IST calendar, as for booking (gap 330).
+  if (appointmentDate.toISOString().slice(0, 10) < istDateStr()) {
     throw AppError.badRequest('Cannot reschedule an appointment into the past');
   }
 
@@ -1829,86 +2001,6 @@ export async function cancelAppointment(
  * be paid (`createPayment` rejects it) and never shows as revenue. Idempotent —
  * a second call returns the bill that already references this appointment.
  */
-/**
- * Whether this appointment is a free follow-up, and what the consultation
- * therefore costs.
- *
- * Every consultation used to charge the doctor's full fee, so a patient asked
- * back in a week to have a wound looked at paid twice for a visit the doctor
- * had scheduled themselves. A doctor can now set a window in days; a return to
- * the SAME doctor inside it carries no consultation fee.
- *
- * Deliberately narrow:
- *   - same doctor only. A follow-up is with the clinician who asked for it;
- *     waiving another doctor's fee is not this feature's business.
- *   - the previous visit must have been PAID. A free follow-up follows a
- *     consultation the hospital was actually paid for — chaining it off an
- *     unpaid visit would let a whole course of treatment run for nothing.
- *   - it never touches the registration fee, which is a separate one-time
- *     charge for opening the file.
- *
- * A patient can therefore have consecutive free follow-ups only if each one is
- * itself paid, which by definition it is not — the window always measures back
- * to the last PAID consultation.
- */
-async function resolveConsultationFee(
-  tenantId: string,
-  appointment: { id: string; patientId: string; doctorId: string; consultationType?: string | null; doctor: { consultationFee: unknown; freeFollowUpDays?: number | null } },
-): Promise<{ fee: number; isFreeFollowUp: boolean; basedOn: Date | null; windowDays: number }> {
-  const listFee = appointment.doctor?.consultationFee ? Number(appointment.doctor.consultationFee) : 0;
-
-  // Front-desk-declared follow-up → no consultation fee. The desk sees the
-  // patient's last-visit date at booking and picks "Follow Up" when the return
-  // is a genuine follow-up (e.g. reviewing a lab ordered on the prior visit),
-  // so the fee is waived on their explicit say-so — no time-window rule needed.
-  // Only the consultation fee is waived here; any new orders (labs, meds) and
-  // the one-time registration fee are billed separately and are unaffected.
-  if (appointment.consultationType === 'follow_up') {
-    return { fee: 0, isFreeFollowUp: true, basedOn: null, windowDays: 0 };
-  }
-
-  const windowDays = Number(appointment.doctor?.freeFollowUpDays ?? 0) || 0;
-  if (windowDays <= 0 || listFee <= 0) {
-    return { fee: listFee, isFreeFollowUp: false, basedOn: null, windowDays: 0 };
-  }
-
-  const since = new Date();
-  since.setDate(since.getDate() - windowDays);
-
-  // The most recent consultation with this doctor whose bill was actually
-  // settled. `paid` only — a partially paid bill has not been paid for.
-  const previous = await prisma.appointment.findFirst({
-    where: {
-      tenantId,
-      patientId: appointment.patientId,
-      doctorId: appointment.doctorId,
-      id: { not: appointment.id },
-      appointmentDate: { gte: since },
-      status: { in: ['completed', 'in_consultation', 'checked_in', 'confirmed'] },
-    },
-    orderBy: { appointmentDate: 'desc' },
-    select: { id: true, appointmentDate: true },
-  });
-  if (!previous) {
-    return { fee: listFee, isFreeFollowUp: false, basedOn: null, windowDays };
-  }
-
-  const paidBill = await prisma.bill.findFirst({
-    where: {
-      tenantId,
-      patientId: appointment.patientId,
-      status: 'paid',
-      billItems: { some: { referenceType: 'appointment', referenceId: previous.id } },
-    },
-    select: { id: true },
-  });
-  if (!paidBill) {
-    return { fee: listFee, isFreeFollowUp: false, basedOn: null, windowDays };
-  }
-
-  return { fee: 0, isFreeFollowUp: true, basedOn: previous.appointmentDate, windowDays };
-}
-
 async function ensureAppointmentBill(
   tenantId: string,
   appointmentId: string,
@@ -1934,10 +2026,10 @@ async function ensureAppointmentBill(
 
   if (existingBill) return { appointment, bill: existingBill };
 
-  // A return to the same doctor inside their free-follow-up window carries no
-  // consultation fee. The registration fee below is untouched — that is a
-  // separate one-time charge for opening the file.
-  const feeResolution = await resolveConsultationFee(tenantId, appointment as never);
+  // What the consultation costs under the hospital's follow-up rules. The
+  // registration fee below is untouched — that is a separate one-time charge
+  // for opening the file.
+  const feeResolution = await resolveConsultationFee(tenantId, appointmentToPrice(appointment));
   const amount = feeResolution.fee > 0 ? feeResolution.fee : 0;
 
   // The one-time registration fee for opening a file at THIS hospital. Decided
@@ -1968,6 +2060,7 @@ async function ensureAppointmentBill(
   const registrationTax = resolver.price(
     {
       kind: 'registration',
+      sacCode: settings.sacCode ?? null,
       itemRatePercent: settings.gstRatePercent,
       itemTreatment: settings.gstRatePercent > 0 ? 'taxable' : 'exempt',
       // The hospital set this rate deliberately on its own settings screen, so
@@ -1976,6 +2069,14 @@ async function ensureAppointmentBill(
     },
     { unitPrice: regTotals.unitPrice, quantity: 1 },
   );
+  // #264: this bill is created already payable, so a taxed fee with no SAC is
+  // refused here, before there is a bill, rather than left on an unnumbered one.
+  if (chargeRegistration && regTotals.unitPrice > 0) {
+    assertTaxedServicesHaveSac(
+      [{ description: settings.label, category: 'registration', ...billItemTaxFields(registrationTax) }],
+      resolver.profile?.registered ?? false,
+    );
+  }
 
   const registrationTotal = chargeRegistration ? registrationTax.money.totalAmount : 0;
   const subtotal = round2(consultationTax.money.taxableValue + (chargeRegistration ? registrationTax.money.taxableValue : 0));
@@ -1984,16 +2085,14 @@ async function ensureAppointmentBill(
   );
   const total = round2(consultationTax.money.totalAmount + registrationTotal);
 
-  // A front-desk-declared follow-up carries no consultation fee. When nothing
-  // else lands on the bill either (no registration fee), the bill nets to ₹0 —
-  // there is nothing to collect, so it must NOT sit in the "pending payment"
-  // queue as if money were owed. Settle it (`paid`, zero balance) and label the
-  // line "Waived (Follow-up)" so it reads as a deliberate waiver, not a payment.
-  const isWaivedFollowUp = appointment.consultationType === 'follow_up' && amount === 0;
+  // A waived follow-up carries no consultation fee. When nothing else lands on
+  // the bill either (no registration fee), the bill nets to ₹0 — there is
+  // nothing to collect, so it must NOT sit in the "pending payment" queue as if
+  // money were owed. Settle it (`paid`, zero balance) and label the line
+  // "Waived (Follow-up)" so it reads as a deliberate waiver, not a payment. The
+  // rule it was priced under goes on the line ("Free follow-up, day 4 of 7").
   const billStatus = total <= 0 ? 'paid' : 'pending';
-  const consultationDescription = isWaivedFollowUp
-    ? 'Consultation Fee — Waived (Follow-up)'
-    : description;
+  const consultationDescription = consultationLineDescription(feeResolution, description);
 
   // `bill_number` is unique GLOBALLY, so a per-tenant sequence collides between
   // hospitals: two of them raising a consultation bill on the same day both
@@ -2061,6 +2160,7 @@ async function ensureAppointmentBill(
   // because a series could not be read.
   const { issueDocumentForExistingBill } = await import('../billing/billing.service');
   const issued = await issueDocumentForExistingBill(tenantId, bill.id);
+  await recordBilledResolution(tenantId, appointment, bill.id, feeResolution);
 
   logger.info(
     {
@@ -2102,7 +2202,7 @@ async function readRegistrationChoice(appointmentId: string): Promise<boolean | 
 export async function getAppointmentChargePreview(tenantId: string, appointmentId: string) {
   const appointment = await prisma.appointment.findFirst({
     where: { id: appointmentId, tenantId },
-    include: { doctor: { select: { consultationFee: true, freeFollowUpDays: true } } },
+    include: { doctor: { select: { consultationFee: true, freeFollowUpDays: true, departmentId: true } } },
   });
   if (!appointment) throw AppError.notFound('Appointment not found');
 
@@ -2112,6 +2212,121 @@ export async function getAppointmentChargePreview(tenantId: string, appointmentI
     readRegistrationChoice(appointmentId),
   ]);
 
+  const live = await resolveConsultationFee(tenantId, appointmentToPrice(appointment));
+  // A bill already raised is the answer, whatever the facts have become since.
+  const feeResolution = (await billedResolution(tenantId, appointment)) ?? live;
+  return assembleChargePreview({ settings, visitStatus, deskChoice, feeResolution, listFee: live.listFee });
+}
+
+/**
+ * Gap 331: the same preview for a booking that has not been made yet. The
+ * front desk's payment step showed the doctor's list fee ("Collect ₹500 &
+ * Book") for a follow-up whose bill then came out at ₹0 "Waived (Follow-up)".
+ * This runs the very rules `ensureAppointmentBill` will run, so the screen,
+ * the toast and the bill agree. With no `patientId` (registering a new
+ * patient in the same step) it is, by definition, their first visit here.
+ */
+export async function getBookingChargePreview(tenantId: string, query: BookingChargePreviewQuery) {
+  const doctor = await prisma.doctorProfile.findFirst({
+    where: { id: query.doctorId, tenantId },
+    select: { consultationFee: true, freeFollowUpDays: true, departmentId: true },
+  });
+  if (!doctor) throw AppError.notFound('Doctor not found');
+
+  const [settings, visitStatus] = await Promise.all([
+    getRegistrationFeeSettings(tenantId),
+    query.patientId
+      ? getPatientVisitStatus(tenantId, query.patientId)
+      : Promise.resolve({ isFirstVisit: true, registrationFeeCharged: false }),
+  ]);
+  const feeResolution = await resolveConsultationFee(tenantId, {
+    patientId: query.patientId ?? null,
+    doctorId: query.doctorId,
+    consultationType: query.type,
+    date: query.date ?? null,
+    doctor,
+  });
+
+  return assembleChargePreview({
+    settings,
+    visitStatus,
+    deskChoice: query.chargeRegistrationFee ?? null,
+    feeResolution,
+    listFee: Number(doctor.consultationFee ?? 0),
+  });
+}
+
+/** An appointment as the fee resolver wants it. */
+function appointmentToPrice(appointment: {
+  id: string;
+  patientId: string;
+  doctorId: string;
+  consultationType?: string | null;
+  appointmentDate?: Date | null;
+  createdAt?: Date | null;
+  doctor: { consultationFee: unknown; freeFollowUpDays?: number | null; departmentId?: string | null };
+}) {
+  return {
+    appointmentId: appointment.id,
+    patientId: appointment.patientId,
+    doctorId: appointment.doctorId,
+    consultationType: appointment.consultationType,
+    date: appointment.appointmentDate,
+    createdAt: appointment.createdAt,
+    doctor: appointment.doctor,
+  };
+}
+
+/** How the bill's consultation was priced, for the desk's message. */
+async function feeNote(tenantId: string, appointmentId: string) {
+  const saved = (await billedResolutions(tenantId, [appointmentId])).get(appointmentId);
+  return { isFreeFollowUp: saved?.isFreeFollowUp ?? false, feeLabel: saved?.label ?? null };
+}
+
+/** What the appointment's bill already charges for the consultation, if raised. */
+async function billedResolution(
+  tenantId: string,
+  appointment: { id: string; patientId: string },
+): Promise<FeeResolution | null> {
+  const line = await prisma.billItem.findFirst({
+    where: {
+      referenceType: 'appointment',
+      referenceId: appointment.id,
+      bill: { tenantId, patientId: appointment.patientId, status: { notIn: ['cancelled', 'refunded'] } },
+    },
+    select: { totalAmount: true },
+  });
+  if (!line) return null;
+  const saved = (await billedResolutions(tenantId, [appointment.id])).get(appointment.id);
+  const fee = Number(line.totalAmount);
+  return {
+    fee,
+    listFee: saved?.listFee ?? fee,
+    isFreeFollowUp: saved?.isFreeFollowUp ?? false,
+    kind: saved?.kind ?? 'legacy',
+    governed: saved?.governed ?? false,
+    basedOn: saved?.basedOn ? new Date(saved.basedOn) : null,
+    anchorKind: saved?.anchorKind ?? null,
+    dayNumber: saved?.dayNumber ?? null,
+    windowDays: saved?.windowDays ?? 0,
+    label: saved?.label ?? null,
+    ruleSummary: saved?.ruleSummary ?? null,
+  };
+}
+
+function assembleChargePreview({
+  settings,
+  visitStatus,
+  deskChoice,
+  feeResolution,
+  listFee,
+}: {
+  settings: Awaited<ReturnType<typeof getRegistrationFeeSettings>>;
+  visitStatus: { isFirstVisit: boolean; registrationFeeCharged: boolean };
+  deskChoice: boolean | null;
+  feeResolution: FeeResolution;
+  listFee: number;
+}) {
   const applies = shouldChargeRegistrationFee({
     settings,
     isFirstVisit: visitStatus.isFirstVisit,
@@ -2119,11 +2334,7 @@ export async function getAppointmentChargePreview(tenantId: string, appointmentI
     deskChoice,
   });
   const totals = registrationFeeTotals(settings);
-  const feeResolution = await resolveConsultationFee(tenantId, appointment as never);
   const consultationFee = feeResolution.fee;
-  const listFee = appointment.doctor?.consultationFee
-    ? Number(appointment.doctor.consultationFee)
-    : 0;
 
   // Say plainly why the fee is or is not on the bill, so a desk that expected
   // one and does not see it knows which of the three reasons applies.
@@ -2154,6 +2365,12 @@ export async function getAppointmentChargePreview(tenantId: string, appointmentI
       listFee,
       windowDays: feeResolution.windowDays,
       previousVisitDate: feeResolution.basedOn,
+      // Gap #019: the rule that decided it, in words, for every booking screen.
+      kind: feeResolution.kind,
+      governed: feeResolution.governed,
+      dayNumber: feeResolution.dayNumber,
+      label: feeResolution.label,
+      ruleSummary: feeResolution.ruleSummary,
     },
     registration: {
       // Can the desk act on it at all? Only when the hospital charges one.
@@ -2231,11 +2448,17 @@ async function reconcileRegistrationFeeLine(
   const reconcileTax = reconcileResolver.price(
     {
       kind: 'registration',
+      sacCode: settings.sacCode ?? null,
       itemRatePercent: settings.gstRatePercent,
       itemTreatment: settings.gstRatePercent > 0 ? 'taxable' : 'exempt',
       itemApproved: true,
     },
     { unitPrice: totals.unitPrice, quantity: 1 },
+  );
+  // #264: the bill is already payable; the same refusal as raising it.
+  assertTaxedServicesHaveSac(
+    [{ description: settings.label, category: 'registration', ...billItemTaxFields(reconcileTax) }],
+    reconcileResolver.profile?.registered ?? false,
   );
   await prisma.billItem.create({
     data: {
@@ -2311,6 +2534,7 @@ export async function initiateFrontdeskPayment(
     amountPaid: Number(bill.amountPaid),
     balanceDue: Number(bill.balanceDue),
     status: bill.status,
+    ...(await feeNote(tenantId, appointmentId)),
     items: items.map((i) => ({
       id: i.id,
       description: i.description,
@@ -2394,6 +2618,7 @@ export async function frontdeskCheckout(
     status: refreshed?.status ?? bill.status,
     paymentId,
     receiptNumber,
+    ...(await feeNote(tenantId, appointmentId)),
   };
 }
 
@@ -2467,7 +2692,8 @@ export async function generateQueueToken(tenantId: string, appointmentId: string
  * Get queue for a doctor on a specific date.
  */
 export async function getQueueByDoctor(tenantId: string, doctorId: string, date?: string) {
-  const targetDate = date ? new Date(date) : new Date();
+  // Default to TODAY IN IST — the UTC date is still yesterday before 05:30 IST.
+  const targetDate = new Date(date || istDateStr());
   const dayStart = new Date(targetDate);
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayEnd = new Date(targetDate);
@@ -2503,7 +2729,7 @@ export async function getQueueByDoctor(tenantId: string, doctorId: string, date?
  * Get today's appointments for a doctor.
  */
 export async function getTodayAppointments(tenantId: string, doctorId: string) {
-  const today = new Date();
+  const today = new Date(istDateStr()); // IST "today" as a calendar date
   const dayStart = new Date(today);
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayEnd = new Date(today);

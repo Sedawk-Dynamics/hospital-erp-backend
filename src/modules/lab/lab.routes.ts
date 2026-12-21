@@ -42,10 +42,12 @@ import {
   createUnitSchema,
   updateUnitSchema,
   unitIdParamSchema,
+  cloneLoincMasterSchema,
 } from './lab.validation';
 import * as controller from './lab.controller';
 import * as attachmentService from './lab-attachments.service';
 import * as labService from './lab.service';
+import { labCatalogRoutes } from './lab-catalog.routes';
 import { uploadSingle } from '../../services/upload.service';
 import type { AuthenticatedRequest } from '../../shared/types';
 import type { Response, NextFunction } from 'express';
@@ -85,10 +87,15 @@ labRoutes.delete('/templates/:id', authenticate, requireRoles('super_admin'), va
 labRoutes.post('/templates/clone-all', authenticate, validate(cloneAllLabTemplatesSchema), controller.cloneAllLabTemplates);
 labRoutes.post('/templates/:templateId/clone', authenticate, validate(cloneOneLabTemplateSchema), controller.cloneOneLabTemplate);
 
+// --- Catalogue governance: range approval, price review, duplicates, import (gap 369) ---
+labRoutes.use('/catalog', labCatalogRoutes);
+
 // --- Test Catalog ---
 labRoutes.post('/tests', authenticate, requirePermission('lab_orders', 'create'), validate(createTestSchema), controller.createTest);
 labRoutes.get('/tests', authenticate, requirePermission('lab_orders', 'read'), validate(getTestsSchema), controller.getTests);
 labRoutes.get('/test-catalog', authenticate, requirePermission('lab_orders', 'read'), validate(getTestsSchema), controller.getTests);
+// Gap 369: placeholder text / duplicate names / price-vs-panel review flags.
+labRoutes.get('/tests/quality-flags', authenticate, requirePermission('lab_orders', 'read'), controller.getCatalogQualityFlags);
 labRoutes.get('/tests/:id', authenticate, requirePermission('lab_orders', 'read'), validate(testIdParamSchema), controller.getTestById);
 labRoutes.put('/tests/:id', authenticate, requirePermission('lab_orders', 'update'), validate(updateTestSchema), controller.updateTest);
 // Narrow PATCH for lab_supervisor (and admin) — price + TAT only. Bypasses
@@ -257,3 +264,6 @@ labRoutes.delete(
     } catch (err) { next(err); }
   },
 );
+
+
+labRoutes.post('/loinc/:loincMasterId/clone', authenticate, validate(cloneLoincMasterSchema), controller.cloneLoincMasterOne);
