@@ -6,6 +6,7 @@ import { consentReqRecievedType, consentReqType, generateTokenType, healthInform
 import { randomUUID } from "node:crypto";
 import { prisma } from "../../../config/database";
 import { AppError } from "@/shared/appError";
+import { sendLinkOtp } from "./otp";
 
 export const generateToken=async(data:generateTokenType)=>{
     try {
@@ -55,7 +56,7 @@ export const linkCarecontext=async(data:linkCarecontextType)=>{
             const patient=await prisma.patient.findFirst({where:{abhaAddress}});
 
             const token=await prisma.abdmLinkToken.findFirst({where:{linkToken}});
-            await prisma.abdmCareContextLink.create({
+            await prisma.abdmHipLinking.create({
                 data:{
                     requestId,
                     abhaAddress,
@@ -144,6 +145,13 @@ export const patientCarecontext=async(data:patientCarecontextSchemaType)=>{
                 }
             }
         })
+
+        await prisma.abdmUserLinking.updateMany({
+            where:{transactionId:data.transactionId},
+            data:{
+                careContexts:data.patient,
+            }
+        })
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -172,6 +180,14 @@ export const patientLinkCarecontext=async(data:patientLinkCarecontextType)=>{
                 response:{requestId:data.requestId}
             }
         })
+
+        await prisma.abdmUserLinking.updateMany({
+            where:{transactionId:data.transactionId},
+            data:{linkRefNumber:data.linkReferenceNumber}
+        })
+
+        // send OTP to the patient (stub: fixed OTP; Firebase later)
+        await sendLinkOtp(data.linkReferenceNumber);
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -190,6 +206,11 @@ export const patientLinkCarecontextOnconfirm=async(data:patientLinkCarecontextOn
                 patient:data.patient,
                 response:{requestId:data.requestId}
             }
+        })
+
+        await prisma.abdmUserLinking.updateMany({
+            where:{transactionId:data.transactionId},
+            data:{status:"LINKED"}
         })
         return res;
     } catch (error) {
@@ -234,6 +255,11 @@ export const consentRequestReceivedNotify=async(data:consentReqRecievedType)=>{
                 response:{requestId:data.requestId}
             }
         })
+
+        await prisma.abdmHipDataRequest.updateMany({
+            where:{transactionId:data.transactionId},
+            data:{status:"ACKNOWLEDGED"}
+        })
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -270,3 +296,7 @@ export const healthInformationTransferNotify=async(data:healthInformationTransfe
         throw toAbdmError(error)
     }
 }
+
+
+
+

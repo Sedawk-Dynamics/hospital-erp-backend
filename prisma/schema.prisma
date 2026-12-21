@@ -2320,7 +2320,9 @@ model Patient {
   abdmConsentRequests       AbdmConsentRequest[]
   abdmDataRequests          AbdmDataRequest[]
   abdmLinkTokens            AbdmLinkToken[]
-  abdmCareContextLinks      AbdmCareContextLink[]
+  abdmHipLinkings           AbdmHipLinking[]
+  abdmUserLinkings          AbdmUserLinking[]
+  abdmDataSharingConsents   AbdmDataSharingConsent[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -9879,12 +9881,12 @@ model AbdmLinkToken {
   createdAt    DateTime @default(now())
 
   patient Patient? @relation(fields: [patientId], references: [id])
-  careContextLinks AbdmCareContextLink[]
+  hipLinkings AbdmHipLinking[]
   @@map("abdm_link_tokens")
 }
 
 
-model AbdmCareContextLink {
+model AbdmHipLinking {
   id           String   @id @default(uuid())
   requestId    String   @unique @map("request_id")   // match key (you generate)
   abhaAddress  String   @map("abha_address")
@@ -9898,8 +9900,79 @@ model AbdmCareContextLink {
 
   patient   Patient?       @relation(fields: [patientId], references: [id])
   linkToken AbdmLinkToken? @relation(fields: [linkTokenId], references: [id])
-  @@map("abdm_care_context_links")
+  @@map("abdm_hip_linking")
 }
+
+
+
+model AbdmUserLinking {
+  id            String   @id @default(uuid())
+  transactionId String   @unique @map("transaction_id")  // ties discover→init→confirm
+  patientId     String?  @map("patient_id")               // matched in your EMR
+  abhaAddress   String?  @map("abha_address")             // patient.id from ABDM
+  careContexts  Json?    @map("care_contexts")            // contexts you offered
+  status        String   @default("DISCOVERED")           // DISCOVERED→INITED→LINKED/FAILED
+  linkRefNumber String?  @map("link_ref_number")          // from init
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  patient Patient? @relation(fields: [patientId], references: [id])
+  @@map("abdm_user_linkings")
+}
+
+model AbdmDataSharingConsent {
+  id             String   @id @default(uuid())
+  consentId      String   @unique @map("consent_id")      // match key for data requests
+  status         String                                   // GRANTED | REVOKED | EXPIRED
+  abhaAddress    String   @map("abha_address")            // patient.id
+  patientId      String?  @map("patient_id")              // resolved from abhaAddress
+  careContexts   Json     @map("care_contexts")           // which records are allowed
+  hiTypes        String[] @map("hi_types")                // Prescription, etc.
+  hiuId          String   @map("hiu_id")                  // who may receive
+  hipId          String   @map("hip_id")
+  accessMode     String?  @map("access_mode")             // VIEW
+  dateFrom       DateTime? @map("date_from")              // permission.dateRange.from
+  dateTo         DateTime? @map("date_to")                // permission.dateRange.to
+  dataEraseAt    DateTime? @map("data_erase_at")          // delete-after
+  frequency      Json?                                    // permission.frequency
+  purpose        Json?                                    // {text, code, refUri}
+  requester      Json?                                    // {name, identifier}
+  consentManagerId String? @map("consent_manager_id")     // consentManager.id
+  signature      String?                                  // for later verification
+  consentCreatedAt DateTime? @map("consent_created_at")   // consentDetail.createdAt
+  raw            Json?                                     // full artefact, audit
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  patient     Patient?             @relation(fields: [patientId], references: [id])
+  dataRequests AbdmHipDataRequest[]
+  @@map("abdm_data_sharing_consent")
+}
+
+model AbdmHipDataRequest {
+  id            String   @id @default(uuid())
+  transactionId String   @unique @map("transaction_id")  // match key for push + notify
+  consentId     String   @map("consent_id")              // which consent (FK-ish)
+  dataPushUrl   String   @map("data_push_url")           // where to POST encrypted data
+  keyMaterial   Json     @map("key_material")            // HIU pubkey + nonce + alg/curve
+  dateFrom      DateTime? @map("date_from")              // hiRequest.dateRange.from
+  dateTo        DateTime? @map("date_to")                // hiRequest.dateRange.to
+  status        String   @default("REQUESTED")           // REQUESTED→TRANSFERRED/FAILED
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  consent AbdmDataSharingConsent? @relation(fields: [consentId], references: [consentId])
+  @@map("abdm_hip_data_requests")
+}
+
+
+
+
+
+
+
+
+
 
 
 
