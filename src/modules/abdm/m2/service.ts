@@ -3,10 +3,25 @@ import { abdmRequest } from "../core/abdm-client";
 import { abdmConfig } from "../core/config";
 import { toAbdmError } from "../core/errors";
 import { consentReqRecievedType, consentReqType, generateTokenType, healthInformationTransferType, linkCarecontextType, linkContextNotifyType, linkContextSmsNotifyType, patientCarecontextSchemaType, patientLinkCarecontextOnconfirmType, patientLinkCarecontextType } from "./validation";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { prisma } from "../../../config/database";
 import { AppError } from "@/shared/appError";
 import { sendLinkOtp } from "./otp";
+import { getToken } from "../core/gateway-token";
+import { bundleBuilders } from "../fhir";
+import { encryptBundle } from "../fidelius/encryption";
+
+// TODO (loader): map a care context + hiType to the right builder's input by
+// reading the patient's records from our DB. Stub until the loaders are built.
+const loadCareContextRecords = async (
+    _careContext: any,
+    _hiType: keyof typeof bundleBuilders,
+    _consent: any,
+    _from: Date | null,
+    _to: Date | null
+): Promise<any> => {
+    throw new AppError("Record loader not implemented yet", 501);
+};
 
 export const generateToken=async(data:generateTokenType)=>{
     try {
@@ -260,6 +275,8 @@ export const consentRequestReceivedNotify=async(data:consentReqRecievedType)=>{
             where:{transactionId:data.transactionId},
             data:{status:"ACKNOWLEDGED"}
         })
+
+        void pushHealthInformation(data.transactionId);
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -296,6 +313,122 @@ export const healthInformationTransferNotify=async(data:healthInformationTransfe
         throw toAbdmError(error)
     }
 }
+
+
+
+export const pushHealthInformation=async(transactionId:string)=>{
+    const dataPushDetails=await prisma.abdmHipDataRequest.findUnique({where:{transactionId}});
+    if(!dataPushDetails)throw new AppError('Data push details not found',404);
+
+    const dataPushUrl=dataPushDetails.dataPushUrl;
+    const from=dataPushDetails.dateFrom;
+    const to=dataPushDetails.dateTo;
+    const keymaterial=dataPushDetails.keyMaterial;
+    const consentId=dataPushDetails.consentId;
+
+    const dataDetails=await prisma.abdmDataSharingConsent.findUnique({where:{consentId}});
+    if (!dataDetails) throw new AppError('Consent not found', 404);
+    if (dataDetails.status !== 'GRANTED') throw new AppError('Consent not active', 403);
+
+    // HIU's key material from the request callback (public key + nonce)
+    const hiuKey = keymaterial as any;
+    const hiuPublicKey = hiuKey?.dhPublicKey?.keyValue;
+    const hiuNonce = hiuKey?.nonce;
+    if (!hiuPublicKey || !hiuNonce) throw new AppError('HIU key material missing', 400);
+
+    // which records the consent allows: [{ patientReference, careContextReference }]
+    const careContexts = (dataDetails.careContexts as any[]) ?? [];
+    const hiTypes = dataDetails.hiTypes;
+
+    // one page per care context (ABDM: one entry per page, fresh key per page)
+    const entries: any[] = [];
+    const statusResponses: any[] = [];
+    let keyMaterialToSend: any = null;
+
+    for (const cc of careContexts) {
+        try {
+            // TODO (loader): fetch this care context's records from our DB and map
+            // them to the right builder input. hiType decides which builder.
+            const hiType = hiTypes[0] as keyof typeof bundleBuilders;
+            const builder = bundleBuilders[hiType];
+            const recordInput: any = await loadCareContextRecords(cc, hiType, dataDetails, from, to); // TODO
+            const bundle = builder(recordInput);
+
+            // serialize → MD5 checksum of PLAINTEXT (hex) → encrypt
+            const plaintext = JSON.stringify(bundle);
+            const checksum = createHash('md5').update(plaintext).digest('hex');
+            const { encryptedData, keyMaterial } = encryptBundle(plaintext, hiuPublicKey, hiuNonce);
+            keyMaterialToSend = keyMaterial; // one entry/page → this page's key
+
+            entries.push({
+                content: encryptedData,
+                media: 'application/fhir+json',
+                checksum,
+                careContextReference: cc.careContextReference,
+            });
+            statusResponses.push({
+                careContextReference: cc.careContextReference,
+                hiStatus: 'DELIVERED',
+                description: 'Encrypted and pushed',
+            });
+
+            // push this page straight to the HIU's dataPushUrl (outside the gateway)
+            const token = await getToken();
+            await fetch(dataPushUrl, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    transactionId,
+                    pageNumber: 1,
+                    pageCount: 1,
+                    entries: [entries[entries.length - 1]],
+                    keyMaterial: keyMaterialToSend,
+                }),
+            });
+        } catch (err) {
+            statusResponses.push({
+                careContextReference: cc.careContextReference,
+                hiStatus: 'ERRORED',
+                description: 'Failed to build/encrypt/push',
+            });
+        }
+    }
+
+    const allOk = statusResponses.every((s) => s.hiStatus === 'DELIVERED');
+    const sessionStatus = allOk ? 'TRANSFERRED' : 'FAILED';
+
+    // update our record
+    await prisma.abdmHipDataRequest.updateMany({
+        where: { transactionId },
+        data: { status: sessionStatus },
+    });
+
+    // notify the gateway the transfer finished
+    await abdmRequest({
+        method: 'POST',
+        url: `${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/notify`,
+        headers: { 'X-CM-ID': 'sbx' },
+        data: {
+            notification: {
+                consentId,
+                transactionId,
+                doneAt: new Date().toISOString(),
+                notifier: { type: 'HIP', id: dataDetails.hipId },
+                statusNotification: {
+                    hipId: dataDetails.hipId,
+                    sessionStatus,
+                    statusResponses,
+                },
+            },
+        },
+    });
+
+    return { transactionId, sessionStatus };
+}
+
 
 
 
