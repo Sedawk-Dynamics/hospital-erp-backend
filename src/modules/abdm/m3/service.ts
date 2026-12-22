@@ -32,8 +32,8 @@ export const requestConsent = async (data: ConsentRequestType,userId:string) => 
           hiu: { id: hiuId },
           careContexts: data.careContexts ?? [],                  
           requester: {
-            name: userName,                               // or 
-            identifier: { value:data.requesterIdValue ?? "", type: data.requesterIdType ?? "", system: abdmConfig.refUri },      
+            name: userName,                               // or
+            identifier: { value:data.requesterIdValue ?? "", type: data.requesterIdType ?? "", system: abdmConfig.refUri },
           },
           hiTypes: data.hiTypes,                                  
           permission: {

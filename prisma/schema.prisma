@@ -9813,7 +9813,7 @@ model AbdmHiuConsentRequest {
   requestedByUser User @relation(fields: [requestedBy], references: [id])
   artefacts   AbdmHiuConsentArtefact[]
 
-  @@map("abdm_consent_requests")
+  @@map("abdm_hiu_consent_request")
 }
 
 
@@ -9833,7 +9833,7 @@ model AbdmHiuConsentArtefact {
   consentRequest AbdmHiuConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
   dataRequests   AbdmHiuDataRequest[]
 
-  @@map("abdm_consent_artefacts")
+  @@map("abdm_hiu_consent_artefact")
 }
 
 
@@ -9853,7 +9853,7 @@ model AbdmHiuDataRequest {
   patient  Patient @relation(fields: [patientId], references: [id])
   healthRecords AbdmHiuHealthRecord[]
 
-  @@map("abdm_data_requests")
+  @@map("abdm_hiu_data_request")
 }
 
 
@@ -9868,7 +9868,7 @@ model AbdmHiuHealthRecord {
 
   dataRequest AbdmHiuDataRequest @relation(fields: [transactionId], references: [transactionId])
 
-  @@map("abdm_health_records")
+  @@map("abdm_hiu_health_record")
 }
 
 
