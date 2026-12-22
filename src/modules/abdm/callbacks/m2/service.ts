@@ -1,5 +1,5 @@
 // M2 (HIP) callbacks. ABDM calls these; log the whole body first, then read it.
-import { AppError } from "@/shared/appError";
+import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 
@@ -119,7 +119,7 @@ export const onGenerateToken = async (data: OnGenerateTokenBody) => {
     const expiry = new Date();
     expiry.setMonth(expiry.getMonth() + 6);           
 
-    await prisma.abdmLinkToken.create({
+    await prisma.abdmHipLinkToken.create({
       data: {
         abhaAddress,
         patientId: patient?.id ?? null,               
@@ -135,7 +135,7 @@ export const onCarecontext=async(data:OnCarecontextBody)=>{
     const requestId=data.response?.requestId;
     const status=data.error ? "FAILED" : (data.status ?? "LINKED");
     if(requestId){
-      await prisma.abdmHipLinking.updateMany({
+      await prisma.abdmHipCareContextLink.updateMany({
         where:{requestId},
         data:{status}
       })
@@ -158,7 +158,7 @@ export const discover=async(data:DiscoverBody)=>{
     const patientId=patient?.id;
 
     if(transactionId && abhaAddress){
-      await prisma.abdmUserLinking.upsert({
+      await prisma.abdmUserCareContextLink.upsert({
         where:{transactionId},
         create:{
           transactionId,
@@ -179,7 +179,7 @@ export const linkInit=async(data:LinkInitBody)=>{
     const transactionId=data.transactionId;
     const status=data.error ? "FAILED" : "INITED";
     if(transactionId){
-      await prisma.abdmUserLinking.updateMany({
+      await prisma.abdmUserCareContextLink.updateMany({
         where:{transactionId},
         data:{
           status,
@@ -227,7 +227,7 @@ export const consentHipNotify=async(data:ConsentHipNotifyBody)=>{
             consentCreatedAt: toDate(cd?.createdAt),
             raw:              cd ?? undefined,
         };
-        await prisma.abdmDataSharingConsent.upsert({
+        await prisma.abdmHipConsent.upsert({
             where:  { consentId },
             create: { consentId, ...values },
             update: values,
@@ -253,7 +253,7 @@ export const healthInformationRequest=async(data:HealthInformationRequestBody)=>
         dateTo:   to ? new Date(to) : null,
         keyMaterial: keyMaterial as Prisma.InputJsonValue,
       };
-      await prisma.abdmHipDataRequest.upsert({
+      await prisma.abdmHipDataPush.upsert({
         where:  { transactionId },
         create: { transactionId, ...values },
         update: values,

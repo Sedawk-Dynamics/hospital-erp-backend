@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../../shared/apiResponse";
 
 export const onGenerateToken=async(req:Request,res:Response,next:NextFunction)=>{
     try {

@@ -7,7 +7,7 @@ import { consentDetailsType, ConsentRequestStatusType, ConsentRequestType, Healt
 import { error } from "console";
 import { getAbdmCard } from "../m1/service";
 import { randomUUID } from "crypto";
-import { AppError } from "@/shared/appError";
+import { AppError } from "../../../shared/appError";
 
 export const requestConsent = async (data: ConsentRequestType,userId:string) => {
   const hiuId=data.hiuId;
@@ -52,7 +52,7 @@ export const requestConsent = async (data: ConsentRequestType,userId:string) => 
     const patient=await prisma.patient.findFirst({where:{abhaAddress:data.abhaAddress}});
     if(!patient)throw new AppError("patient not found",404);
 
-    await prisma.abdmConsentRequest.create({
+    await prisma.abdmHiuConsentRequest.create({
       data:{
         patientId:patient.id,
         requestedBy:userId,
@@ -133,7 +133,7 @@ export const requestHealthInformation=async(data:HealthInformationRequestType)=>
   const {privateKey,nonce, keyMaterial } = generateKeyMaterial();
 
   // Derive the patient from the consent chain (never trust a client-sent patientId).
-  const artefact = await prisma.abdmConsentArtefact.findUnique({
+  const artefact = await prisma.abdmHiuConsentArtefact.findUnique({
     where: { artefactId: data.consentId },
     include: { consentRequest: true },
   });
@@ -160,7 +160,7 @@ export const requestHealthInformation=async(data:HealthInformationRequestType)=>
         }
       }
     })
-    await prisma.abdmDataRequest.create({
+    await prisma.abdmHiuDataRequest.create({
       data:{
         patientId,                                                   // derived from the consent
         artefactId:data.consentId,                                   // what we requested, not the 202 body

@@ -1,4 +1,4 @@
-import { bookAppointment } from '@/modules/appointments/appointments.service';
+import { bookAppointment } from '../../../modules/appointments/appointments.service';
 import {z} from 'zod';
 
 export const generateTokenSchema=z.object({

@@ -1,7 +1,7 @@
 import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { Response } from "express";
 import { consentReqRecievedType, consentReqType, generateTokenType, healthInformationTransferType, linkCarecontextType, linkContextNotifyType, linkContextSmsNotifyType, patientCarecontextSchemaType, patientLinkCarecontextOnconfirmType, patientLinkCarecontextType } from "./validation";
 

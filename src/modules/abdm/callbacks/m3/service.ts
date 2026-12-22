@@ -1,4 +1,4 @@
-import { prisma } from "@/config/database";
+import { prisma } from "../../../../config/database";
 import { AbdmConsentStatus } from "@prisma/client";
 
 type CallbackBody = {
@@ -63,7 +63,7 @@ const logAndAck = (tag: string, body: CallbackBody) => {
 export const onConsentRequestInit = async (body: OnInitBody) => {
     const requestId = body.response?.requestId;
     if (requestId && body.consentRequest?.id) {
-        await prisma.abdmConsentRequest.update({
+        await prisma.abdmHiuConsentRequest.update({
             where: { requestId },
             data: { consentRequestId: body.consentRequest.id },
         });
@@ -76,7 +76,7 @@ export const onConsentRequestStatus = async (body: OnStatusBody) => {
     const consentRequestId = body.consentRequest?.id;
     const status = body.consentRequest?.status;   // REQUESTED/DENIED/EXPIRED/REVOKED
     if (consentRequestId && status) {
-        await prisma.abdmConsentRequest.update({
+        await prisma.abdmHiuConsentRequest.update({
             where: { consentRequestId },
             data: { status: status as AbdmConsentStatus },
         });
@@ -91,7 +91,7 @@ export const onConsentRequestNotify = async (body: NotifyBody) => {
     // Store ALL artefact ids at once — one consent can produce several (plural rule).
     const artefactIds = (body.notification?.consentArtefacts ?? []).map(a => a.id);
     if (consentRequestId && status) {
-        await prisma.abdmConsentRequest.update({
+        await prisma.abdmHiuConsentRequest.update({
             where: { consentRequestId },
             data: { status: status as AbdmConsentStatus, artefactIds },
         });
@@ -107,7 +107,7 @@ export const onConsentFetch = async (body: OnFetchBody) => {
     if (artefactId && status) {
         // on-fetch carries the artefact id but not the parent consentRequestId —
         // find the request whose artefactIds array contains this id.
-        const req = await prisma.abdmConsentRequest.findFirst({
+        const req = await prisma.abdmHiuConsentRequest.findFirst({
             where: { artefactIds: { has: artefactId } },
         });
         if (req?.consentRequestId) {
@@ -120,7 +120,7 @@ export const onConsentFetch = async (body: OnFetchBody) => {
                 hip: (detail?.hip ?? undefined) as any,
                 raw: (detail ?? undefined) as any,
             };
-            await prisma.abdmConsentArtefact.upsert({
+            await prisma.abdmHiuConsentArtefact.upsert({
                 where: { artefactId },
                 create: { artefactId, consentRequestId: req.consentRequestId, ...data },
                 update: data,
@@ -136,7 +136,7 @@ export const onHealthInformationRequest = async (body: OnRequestBody) =>{
     const sessionStatus=body.hiRequest?.sessionStatus;
     const requestId=body.response?.requestId;
     if(requestId && transactionId && sessionStatus){
-        await prisma.abdmDataRequest.update({
+        await prisma.abdmHiuDataRequest.update({
         where: { requestId },
         data: { transactionId:transactionId,
             status: sessionStatus },
@@ -148,9 +148,9 @@ export const onHealthInformationRequest = async (body: OnRequestBody) =>{
 export const onHealthInformationTransfer = async (body: TransferBody) => {
   const transactionId = body.transactionId;
   if (transactionId) {
-    const dataReq = await prisma.abdmDataRequest.findUnique({ where: { transactionId } });
+    const dataReq = await prisma.abdmHiuDataRequest.findUnique({ where: { transactionId } });
     if (dataReq) {
-      await prisma.abdmHealthRecord.create({
+      await prisma.abdmHiuHealthRecord.create({
         data: { transactionId, encryptedData: body as any }, // whole raw bundle, decrypt later
       });
     }

@@ -5,7 +5,7 @@ import { toAbdmError } from "../core/errors";
 import { consentReqRecievedType, consentReqType, generateTokenType, healthInformationTransferType, linkCarecontextType, linkContextNotifyType, linkContextSmsNotifyType, patientCarecontextSchemaType, patientLinkCarecontextOnconfirmType, patientLinkCarecontextType } from "./validation";
 import { randomUUID, createHash } from "node:crypto";
 import { prisma } from "../../../config/database";
-import { AppError } from "@/shared/appError";
+import { AppError } from "../../../shared/appError";
 import { sendLinkOtp } from "./otp";
 import { getToken } from "../core/gateway-token";
 import { bundleBuilders } from "../fhir";
@@ -70,8 +70,8 @@ export const linkCarecontext=async(data:linkCarecontextType)=>{
         if(abhaAddress && linkToken){
             const patient=await prisma.patient.findFirst({where:{abhaAddress}});
 
-            const token=await prisma.abdmLinkToken.findFirst({where:{linkToken}});
-            await prisma.abdmHipLinking.create({
+            const token=await prisma.abdmHipLinkToken.findFirst({where:{linkToken}});
+            await prisma.abdmHipCareContextLink.create({
                 data:{
                     requestId,
                     abhaAddress,
@@ -161,7 +161,7 @@ export const patientCarecontext=async(data:patientCarecontextSchemaType)=>{
             }
         })
 
-        await prisma.abdmUserLinking.updateMany({
+        await prisma.abdmUserCareContextLink.updateMany({
             where:{transactionId:data.transactionId},
             data:{
                 careContexts:data.patient,
@@ -196,7 +196,7 @@ export const patientLinkCarecontext=async(data:patientLinkCarecontextType)=>{
             }
         })
 
-        await prisma.abdmUserLinking.updateMany({
+        await prisma.abdmUserCareContextLink.updateMany({
             where:{transactionId:data.transactionId},
             data:{linkRefNumber:data.linkReferenceNumber}
         })
@@ -223,7 +223,7 @@ export const patientLinkCarecontextOnconfirm=async(data:patientLinkCarecontextOn
             }
         })
 
-        await prisma.abdmUserLinking.updateMany({
+        await prisma.abdmUserCareContextLink.updateMany({
             where:{transactionId:data.transactionId},
             data:{status:"LINKED"}
         })
@@ -271,7 +271,7 @@ export const consentRequestReceivedNotify=async(data:consentReqRecievedType)=>{
             }
         })
 
-        await prisma.abdmHipDataRequest.updateMany({
+        await prisma.abdmHipDataPush.updateMany({
             where:{transactionId:data.transactionId},
             data:{status:"ACKNOWLEDGED"}
         })
@@ -317,7 +317,7 @@ export const healthInformationTransferNotify=async(data:healthInformationTransfe
 
 
 export const pushHealthInformation=async(transactionId:string)=>{
-    const dataPushDetails=await prisma.abdmHipDataRequest.findUnique({where:{transactionId}});
+    const dataPushDetails=await prisma.abdmHipDataPush.findUnique({where:{transactionId}});
     if(!dataPushDetails)throw new AppError('Data push details not found',404);
 
     const dataPushUrl=dataPushDetails.dataPushUrl;
@@ -326,7 +326,7 @@ export const pushHealthInformation=async(transactionId:string)=>{
     const keymaterial=dataPushDetails.keyMaterial;
     const consentId=dataPushDetails.consentId;
 
-    const dataDetails=await prisma.abdmDataSharingConsent.findUnique({where:{consentId}});
+    const dataDetails=await prisma.abdmHipConsent.findUnique({where:{consentId}});
     if (!dataDetails) throw new AppError('Consent not found', 404);
     if (dataDetails.status !== 'GRANTED') throw new AppError('Consent not active', 403);
 
@@ -401,7 +401,7 @@ export const pushHealthInformation=async(transactionId:string)=>{
     const sessionStatus = allOk ? 'TRANSFERRED' : 'FAILED';
 
     // update our record
-    await prisma.abdmHipDataRequest.updateMany({
+    await prisma.abdmHipDataPush.updateMany({
         where: { transactionId },
         data: { status: sessionStatus },
     });

@@ -1,9 +1,9 @@
-import { AuthenticatedRequest } from "@/shared/types";
+import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import { Response } from "express";
 import { consentDetailsType, ConsentRequestStatusType, ConsentRequestType, HealthInformationNotifyType, HealthInformationRequestType, HiuOnNotifyType } from "./validation";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { responseEncoding } from "node_modules/axios/index.cjs";
 
 export const requestConsent=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{

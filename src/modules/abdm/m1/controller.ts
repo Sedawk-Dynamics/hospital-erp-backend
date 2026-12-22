@@ -1,8 +1,8 @@
-import { AuthenticatedRequest } from "@/shared/types";
+import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import { Response } from "express";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { abhaAddressType, sendAadharOtpType, sendMobileOtpType, verifyAadharOtpType, verifyMobileOtpType } from "./validation";
 import { getToken } from "../core/gateway-token";
 
