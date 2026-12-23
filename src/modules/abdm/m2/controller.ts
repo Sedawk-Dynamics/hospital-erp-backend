@@ -41,33 +41,6 @@ export const linkCarecontextSms=async(req:AuthenticatedRequest,res:Response,next
     }
 }
 
-export const patientCarecontext=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientCarecontext(req.body as patientCarecontextSchemaType);
-        sendResponse({res,statusCode:202,message:"Patient Care context data fetched successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const patientLinkCarecontext=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientLinkCarecontext(req.body as patientLinkCarecontextType);
-        sendResponse({res,statusCode:202,message:"Patient Care context link successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const patientLinkCarecontextOnconfirm=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientLinkCarecontextOnconfirm(req.body as patientLinkCarecontextOnconfirmType);
-        sendResponse({res,statusCode:202,message:"Patient Care context link successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
 export const consentRequestNotify=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
         const result=await service.consentRequestNotify(req.body as consentReqType);
