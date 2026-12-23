@@ -144,6 +144,14 @@ export const contextOnNotify=async(data:ContextOnNotifyBody)=>{
 }
 
 export const smsNotify=async(data:ContextOnNotifyBody)=>{
+    const smsRequestId = data.response?.requestId;
+    const status = data.acknowledgement?.status;   // SUCCESS | ERRORED
+    if (smsRequestId && status) {
+        await prisma.abdmHipCareContextLink.updateMany({
+            where: { smsRequestId },
+            data: { smsStatus: status },
+        });
+    }
     return logAndAck("m2 patient-sms-notify",data)
 }
 

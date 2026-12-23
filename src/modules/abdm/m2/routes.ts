@@ -27,7 +27,7 @@ m2Routes.post('/link/context/notify',
     authenticate,
     requirePermission("patients","create"),
     validate(linkContextNotifySchema),
-    controller.linkCarecontext
+    controller.linkContextNotify
 )
 
 m2Routes.post('/link/sms/notify',

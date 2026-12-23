@@ -61,7 +61,9 @@ export const linkContextSmsNotifySchema=z.object({
     body:z.object({
         phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'),
         hipId:z.string(),
-        hipName:z.string()
+        hipName:z.string(),
+        abhaAddress: z.string().optional(),            // to match the linked care-context row
+        careContextReference: z.string().optional(),  // the care context this SMS is about
     })
 })
 

@@ -9870,6 +9870,8 @@ model AbdmHipCareContextLink {
   linkTokenId  String?  @map("link_token_id") // FK → AbdmLinkToken
   careContexts Json     @map("care_contexts") // the patient[] you sent
   status       String   @default("REQUESTED") // REQUESTED → linked/failed
+  smsRequestId String?  @unique @map("sms_request_id")
+  smsStatus    String?  @map("sms_status")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

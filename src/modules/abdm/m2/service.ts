@@ -133,12 +133,14 @@ export const linkContextNotify = async (data: linkContextNotifyType) => {
 
 
 export const linkCarecontextSms = async (data: linkContextSmsNotifyType) => {
+    const smsRequestId=randomUUID()
     try {
         const res = await abdmRequest({
             method: "POST",
             url: `${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/patient/links/sms/notify2`,
             headers: {
                 "X-CM-ID": "sbx",
+                "REQUEST-ID": smsRequestId,
             },
             data: {
                 notification: {
@@ -150,6 +152,20 @@ export const linkCarecontextSms = async (data: linkContextSmsNotifyType) => {
                 }
             }
         })
+
+        // stamp the SMS request on the existing care-context-link row (same row as the earlier link)
+        if (data.abhaAddress) {
+            const link = await prisma.abdmHipCareContextLink.findFirst({
+                where: { abhaAddress: data.abhaAddress },
+                orderBy: { createdAt: "desc" },
+            });
+            if (link) {
+                await prisma.abdmHipCareContextLink.update({
+                    where: { id: link.id },
+                    data: { smsRequestId, smsStatus: "REQUESTED" },
+                });
+            }
+        }
         return res;
     } catch (error) {
         throw toAbdmError(error)
