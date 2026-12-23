@@ -109,15 +109,8 @@ export const createPatientSchema = z.object({
     referredBy: z.string().max(200).optional(),
     notes: z.string().max(2000).optional(),
     abhaNumber: z.string().max(20).optional(),
-<<<<<<< HEAD
-    idProofType: z.string().max(50).optional(),
-    idProofNumber: z.string().max(100).optional(),
-    consentTreatment: z.boolean().optional(),
-    consentDataSharing: z.boolean().optional(),
-=======
     consent: registrationConsentSchema.optional(),
     insurance: registrationInsuranceSchema.optional(),
->>>>>>> origin/Admin-backend-branch
     // Link this profile to an account-holder User. If omitted the patient is standalone.
     userId: z.string().uuid('Invalid user ID').optional(),
     // Relationship of this patient profile to the account-holder user.

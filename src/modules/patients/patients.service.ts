@@ -697,83 +697,6 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
   }
 
 
-<<<<<<< HEAD
-  if (data.userId) {
-    const platformSelf = await prisma.patient.findFirst({
-      where: {
-        userId: data.userId,
-        isSelf: true,
-        tenant: { slug: '__platform__' }
-      }
-    });
-
-    if (platformSelf) {
-      return prisma.patient.update({
-        where: { id: platformSelf.id },
-        data: {
-          tenantId,
-          mrn,
-          firstName: data.firstName,
-          lastName: data.lastName,
-          dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
-          gender: mapGender(data.gender) as any,
-          bloodGroup: data.bloodGroup,
-          phone: data.phone,
-          email: data.email || undefined,
-          addressLine1: data.address,
-          city: data.city,
-          state: data.state,
-          country: data.country,
-          postalCode: data.zipCode,
-          maritalStatus: data.maritalStatus,
-          nationality: data.nationality,
-          occupation: data.occupation,
-          religion: data.religion,
-          preferredLanguage: data.preferredLanguage,
-          referredBy: data.referredBy,
-          notes: data.notes,
-          idProofType: data.idProofType,
-          abhaNumber: data.abhaNumber || undefined,
-          idProofNumber: data.idProofNumber || data.nationalId,
-          isActive: true,
-        },
-      });
-    }
-  }
-
-
-  const patient = await prisma.patient.create({
-    data: {
-      mrn,
-      tenantId,
-      userId: data.userId,
-      relationship: relationship as any,
-      isSelf,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : undefined,
-      gender: mapGender(data.gender) as any,
-      bloodGroup: data.bloodGroup,
-      phone: data.phone,
-      email: data.email || undefined,
-      addressLine1: data.address,
-      city: data.city,
-      state: data.state,
-      country: data.country,
-      postalCode: data.zipCode,
-      maritalStatus: data.maritalStatus,
-      nationality: data.nationality,
-      occupation: data.occupation,
-      religion: data.religion,
-      preferredLanguage: data.preferredLanguage,
-      referredBy: data.referredBy,
-      notes: data.notes,
-      abhaNumber: data.abhaNumber || undefined,
-      idProofType: data.idProofType,
-      idProofNumber: data.idProofNumber || data.nationalId,
-      isActive: true,
-    },
-=======
   // A person who signed up on the patient portal has a "self" profile on the
   // platform tenant; registering them here moves that profile in rather than
   // minting a second one.
@@ -850,7 +773,6 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
     }
 
     return row;
->>>>>>> origin/Admin-backend-branch
   });
 
   // Record consents captured at registration — one row per ticked consent.
@@ -1002,9 +924,6 @@ async function buildPatientSearchOr(tenantId: string, rawSearch: string) {
     or.push({ phone: { contains: search } });
   }
 
-<<<<<<< HEAD
-  return or;
-=======
   // Gap 031: an ABHA number in any format, the old MRN of a merged duplicate,
   // and names spelt another way ("Varma" for Verma).
   const [abhaIds, aliases, similar] = await Promise.all([
@@ -1016,7 +935,6 @@ async function buildPatientSearchOr(tenantId: string, rawSearch: string) {
   if (extraIds.length) or.push({ id: { in: extraIds } });
 
   return { or, aliases, similar };
->>>>>>> origin/Admin-backend-branch
 }
 
 /** What a search lookup found beside the literal match. */
@@ -1236,16 +1154,9 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   if (data.preferredLanguage !== undefined) updateData.preferredLanguage = data.preferredLanguage;
   if (data.referredBy !== undefined) updateData.referredBy = data.referredBy;
   if (data.notes !== undefined) updateData.notes = data.notes;
-<<<<<<< HEAD
-  if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber || null;
-  if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
-  if (data.idProofNumber !== undefined) updateData.idProofNumber = data.idProofNumber;
-  else if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId;
-=======
   if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : null;
   if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : null;
   if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
->>>>>>> origin/Admin-backend-branch
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
 
   // ABHA is unique across the ERP. Say whose it is when that patient is in this
@@ -1325,58 +1236,6 @@ export async function search(tenantId: string, query: SearchPatientsQuery) {
     return [];
   }
 
-<<<<<<< HEAD
-  const digits = searchTerm.replace(/\D/g, '');
-
-  const rows = await prisma.$queryRaw<
-    {
-      id: string;
-      mrn: string;
-      firstName: string;
-      lastName: string | null;
-      dateOfBirth: Date | null;
-      gender: string | null;
-      phone: string | null;
-      email: string | null;
-      score: number;
-    }[]
-  >`
-    SELECT
-      id,
-      mrn,
-      first_name  AS "firstName",
-      last_name   AS "lastName",
-      date_of_birth AS "dateOfBirth",
-      gender,
-      phone,
-      email,
-      CASE
-        WHEN mrn = ${searchTerm}         THEN 1.0
-        WHEN abha_number = ${searchTerm} THEN 1.0
-        WHEN ${digits} <> '' AND phone = ${digits} THEN 1.0
-        ELSE GREATEST(
-  similarity(first_name, ${searchTerm}),
-  similarity(COALESCE(last_name, ''), ${searchTerm}),
-  similarity(first_name || ' ' || COALESCE(last_name, ''), ${searchTerm})
-)
-      END AS score
-    FROM patients
-    WHERE tenant_id = ${tenantId}
-      AND is_active = true
-      AND (
-        mrn = ${searchTerm}
-        OR abha_number = ${searchTerm}
-        OR (${digits} <> '' AND phone = ${digits})
-        OR first_name % ${searchTerm}
-        OR last_name % ${searchTerm}
-        OR (first_name || ' ' || COALESCE(last_name, '')) % ${searchTerm}
-      )
-    ORDER BY score DESC
-    LIMIT 20;
-  `;
-
-  return rows;
-=======
   const extras = await buildPatientSearchOr(tenantId, searchTerm);
   const rows = await prisma.patient.findMany({
     where: { tenantId, isActive: true, OR: extras.or },
@@ -1417,7 +1276,6 @@ export async function search(tenantId: string, query: SearchPatientsQuery) {
     lastVisitAt: r.lastVisitAt,
     ...matchFields(r),
   }));
->>>>>>> origin/Admin-backend-branch
 }
 
 /**
