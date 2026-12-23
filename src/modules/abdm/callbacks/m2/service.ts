@@ -3,6 +3,7 @@ import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 import { patientCarecontext } from "../../m2/service";
+import { buildPatientCareContexts } from "../../m2/util/careContextBuilder";
 
 
 type OnGenerateTokenBody = {
@@ -157,7 +158,7 @@ export const smsNotify=async(data:ContextOnNotifyBody)=>{
     return logAndAck("m2 patient-sms-notify",data)
 }
 
-export const discover=async(data:DiscoverBody,requestId:string)=>{
+export const discover=async(data:DiscoverBody,requestId:string,hipId:string)=>{
     const transactionId=data.transactionId;
     const abhaAddress=data.patient?.id;
     const patient=await prisma.patient.findFirst({where:{abhaAddress}});
@@ -180,7 +181,24 @@ export const discover=async(data:DiscoverBody,requestId:string)=>{
         }
       })
     }
-    await patientCarecontext();
+
+    // auto-reply on-discover with the patient's care contexts (references only)
+    if (transactionId && requestId && hipId && patientId) {
+        const careContexts = await buildPatientCareContexts(patientId);
+        if (careContexts.length) {
+            // how the patient was identified (echo ABDM's verified identifier types, default MOBILE)
+            const matchedBy = (data.patient?.verifiedIdentifiers ?? [])
+                .map(i => i.type)
+                .filter((t): t is string => !!t);
+            await patientCarecontext({
+                transactionId,
+                requestId,
+                hiuId: hipId,                      // X-HIU-ID = the searched facility (from X-HIP-ID header)
+                matchedBy: matchedBy.length ? matchedBy : ["MOBILE"],
+                patient: careContexts,
+            });
+        }
+    }
     return logAndAck("m2 care-context-discover",data)
 }
 
