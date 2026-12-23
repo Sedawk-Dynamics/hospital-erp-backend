@@ -23,64 +23,78 @@ const loadCareContextRecords = async (
     throw new AppError("Record loader not implemented yet", 501);
 };
 
-export const generateToken=async(data:generateTokenType)=>{
+export const generateToken = async (data: generateTokenType) => {
+    const requestId = randomUUID();
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/v3/token/generate-token`,
-            headers:{
-                "X-CM-ID":"sbx",
-                "X-HIP-ID":data.hipId
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/v3/token/generate-token`,
+            headers: {
+                "X-CM-ID": "sbx",
+                "X-HIP-ID": data.hipId,
+                "REQUEST-ID": requestId,
             },
-            data:{
-                abhaNumber:data.abhaNumber,
-                abhaAddress:data.abhaAddress,
-                name:data.name,
-                gender:data.gender,
-                yearOfBirth:data.yearOfBirth
+            data: {
+                abhaNumber: data.abhaNumber,
+                abhaAddress: data.abhaAddress,
+                name: data.name,
+                gender: data.gender,
+                yearOfBirth: data.yearOfBirth
             }
         })
+
+        if (data.abhaNumber) {
+            const patient = await prisma.patient.findFirst({ where: { abhaNumber: String(data.abhaNumber) } })
+            await prisma.abdmHipLinkToken.create({
+                data: {
+                    requestId,
+                    patientId: patient?.id ?? null,
+                    abhaAddress: data.abhaAddress,
+                    createdAt: new Date(),
+                }
+            })
+        }
         return res;
     } catch (error) {
         throw toAbdmError(error)
     }
 }
 
-export const linkCarecontext=async(data:linkCarecontextType)=>{
-    const requestId=randomUUID();
-    const abhaAddress=data.abhaAddress;
-    const linkToken=data.linkToken;
+export const linkCarecontext = async (data: linkCarecontextType) => {
+    const requestId = randomUUID();
+    const abhaAddress = data.abhaAddress;
+    const linkToken = data.linkToken;
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/carecontext`,
-            headers:{
-                "X-CM-ID":"sbx",
-                "REQUEST-ID":requestId,
-                "X-HIP-ID":data.hipId,
-                "X-LINK-TOKEN":data.linkToken
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/carecontext`,
+            headers: {
+                "X-CM-ID": "sbx",
+                "REQUEST-ID": requestId,
+                "X-HIP-ID": data.hipId,
+                "X-LINK-TOKEN": data.linkToken
             },
-            data:{
-                abhaNumber:data.abhaNumber,
-                abhaAddress:data.abhaAddress,
-                patient:data.patient,
+            data: {
+                abhaNumber: data.abhaNumber,
+                abhaAddress: data.abhaAddress,
+                patient: data.patient,
             }
         })
 
-        if(abhaAddress && linkToken){
-            const patient=await prisma.patient.findFirst({where:{abhaAddress}});
+        if (abhaAddress && linkToken) {
+            const patient = await prisma.patient.findFirst({ where: { abhaAddress } });
 
-            const token=await prisma.abdmHipLinkToken.findFirst({where:{linkToken}});
+            const token = await prisma.abdmHipLinkToken.findFirst({ where: { linkToken } });
             await prisma.abdmHipCareContextLink.create({
-                data:{
+                data: {
                     requestId,
                     abhaAddress,
-                    patientId:patient?.id ?? null,
-                    hipId:data.hipId,
-                    linkTokenId:token?.id,
-                    careContexts:data.patient,
-                    status:"REQUESTED",
-                    createdAt:new Date()
+                    patientId: patient?.id ?? null,
+                    hipId: data.hipId,
+                    linkTokenId: token?.id,
+                    careContexts: data.patient,
+                    status: "REQUESTED",
+                    createdAt: new Date()
                 }
             })
         }
@@ -91,23 +105,23 @@ export const linkCarecontext=async(data:linkCarecontextType)=>{
 }
 
 // Notify the CM about an update to an already-linked care context.
-export const linkContextNotify=async(data:linkContextNotifyType)=>{
+export const linkContextNotify = async (data: linkContextNotifyType) => {
     try {
-        const a=data.notification;
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/context/notify`,
-            headers:{
-                "X-CM-ID":"sbx",
-                "X-HIP-ID":data.hipId,
+        const a = data.notification;
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/context/notify`,
+            headers: {
+                "X-CM-ID": "sbx",
+                "X-HIP-ID": data.hipId,
             },
-            data:{
-                notification:{
-                    patient:{ id:a.patient },              // wrap string → { id }
-                    careContext:a.careContext,
-                    hiTypes:a.hiTypes,
-                    date:a.date,
-                    hip:{ id:data.hipId },                 // same value as X-HIP-ID
+            data: {
+                notification: {
+                    patient: { id: a.patient },              // wrap string → { id }
+                    careContext: a.careContext,
+                    hiTypes: a.hiTypes,
+                    date: a.date,
+                    hip: { id: data.hipId },                 // same value as X-HIP-ID
                 }
             }
         })
@@ -118,20 +132,20 @@ export const linkContextNotify=async(data:linkContextNotifyType)=>{
 }
 
 
-export const linkCarecontextSms=async(data:linkContextSmsNotifyType)=>{
+export const linkCarecontextSms = async (data: linkContextSmsNotifyType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/patient/links/sms/notify2`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/hip/v3/link/patient/links/sms/notify2`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                notification:{
-                    phoneNo:data.phone,
-                    hip:{
-                        id:data.hipId,
-                        name:data.hipName
+            data: {
+                notification: {
+                    phoneNo: data.phone,
+                    hip: {
+                        id: data.hipId,
+                        name: data.hipName
                     }
                 }
             }
@@ -142,29 +156,29 @@ export const linkCarecontextSms=async(data:linkContextSmsNotifyType)=>{
     }
 }
 
-export const patientCarecontext=async(data:patientCarecontextSchemaType)=>{
+export const patientCarecontext = async (data: patientCarecontextSchemaType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/patient/care-context/on-discover`,
-            headers:{
-                "X-CM-ID":"sbx",
-                "X-HIU-ID":data.hiuId,
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/patient/care-context/on-discover`,
+            headers: {
+                "X-CM-ID": "sbx",
+                "X-HIU-ID": data.hiuId,
             },
-            data:{
-                transactionId:data.transactionId,
-                patient:data.patient,
-                matchedBy:data.matchedBy,
-                response:{
-                    requestId:data.requestId
+            data: {
+                transactionId: data.transactionId,
+                patient: data.patient,
+                matchedBy: data.matchedBy,
+                response: {
+                    requestId: data.requestId
                 }
             }
         })
 
         await prisma.abdmUserCareContextLink.updateMany({
-            where:{transactionId:data.transactionId},
-            data:{
-                careContexts:data.patient,
+            where: { transactionId: data.transactionId },
+            data: {
+                careContexts: data.patient,
             }
         })
         return res;
@@ -173,32 +187,32 @@ export const patientCarecontext=async(data:patientCarecontextSchemaType)=>{
     }
 }
 
-export const patientLinkCarecontext=async(data:patientLinkCarecontextType)=>{
+export const patientLinkCarecontext = async (data: patientLinkCarecontextType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/link/care-context/on-init`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/link/care-context/on-init`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                transactionId:data.transactionId,
-                link:{
-                    referenceNumber:data.linkReferenceNumber,
-                    authenticationType:data.authType,
-                    meta:{
-                        communicationMedium:data.communicationMedium,
-                        communicationHint:data.communicationHint,
-                        communicationExpiry:data.communicationExpiry,
+            data: {
+                transactionId: data.transactionId,
+                link: {
+                    referenceNumber: data.linkReferenceNumber,
+                    authenticationType: data.authType,
+                    meta: {
+                        communicationMedium: data.communicationMedium,
+                        communicationHint: data.communicationHint,
+                        communicationExpiry: data.communicationExpiry,
                     },
                 },
-                response:{requestId:data.requestId}
+                response: { requestId: data.requestId }
             }
         })
 
         await prisma.abdmUserCareContextLink.updateMany({
-            where:{transactionId:data.transactionId},
-            data:{linkRefNumber:data.linkReferenceNumber}
+            where: { transactionId: data.transactionId },
+            data: { linkRefNumber: data.linkReferenceNumber }
         })
 
         // send OTP to the patient (stub: fixed OTP; Firebase later)
@@ -209,23 +223,23 @@ export const patientLinkCarecontext=async(data:patientLinkCarecontextType)=>{
     }
 }
 
-export const patientLinkCarecontextOnconfirm=async(data:patientLinkCarecontextOnconfirmType)=>{
+export const patientLinkCarecontextOnconfirm = async (data: patientLinkCarecontextOnconfirmType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/link/care-context/on-confirm`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/user-initiated-linking/v3/link/care-context/on-confirm`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                patient:data.patient,
-                response:{requestId:data.requestId}
+            data: {
+                patient: data.patient,
+                response: { requestId: data.requestId }
             }
         })
 
         await prisma.abdmUserCareContextLink.updateMany({
-            where:{transactionId:data.transactionId},
-            data:{status:"LINKED"}
+            where: { transactionId: data.transactionId },
+            data: { status: "LINKED" }
         })
         return res;
     } catch (error) {
@@ -234,17 +248,17 @@ export const patientLinkCarecontextOnconfirm=async(data:patientLinkCarecontextOn
 }
 
 
-export const consentRequestNotify=async(data:consentReqType)=>{
+export const consentRequestNotify = async (data: consentReqType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/consent/v3/request/hip/on-notify`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/consent/v3/request/hip/on-notify`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                acknowledgement:data.acknowledgement,
-                response:{requestId:data.requestId}
+            data: {
+                acknowledgement: data.acknowledgement,
+                response: { requestId: data.requestId }
             }
         })
         return res;
@@ -254,26 +268,26 @@ export const consentRequestNotify=async(data:consentReqType)=>{
 }
 
 
-export const consentRequestReceivedNotify=async(data:consentReqRecievedType)=>{
+export const consentRequestReceivedNotify = async (data: consentReqRecievedType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/hip/on-request`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/hip/on-request`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                hiRequest:{
-                    transactionId:data.transactionId,
-                    sessionStatus:data.sessionStatus
+            data: {
+                hiRequest: {
+                    transactionId: data.transactionId,
+                    sessionStatus: data.sessionStatus
                 },
-                response:{requestId:data.requestId}
+                response: { requestId: data.requestId }
             }
         })
 
         await prisma.abdmHipDataPush.updateMany({
-            where:{transactionId:data.transactionId},
-            data:{status:"ACKNOWLEDGED"}
+            where: { transactionId: data.transactionId },
+            data: { status: "ACKNOWLEDGED" }
         })
 
         void pushHealthInformation(data.transactionId);
@@ -283,27 +297,27 @@ export const consentRequestReceivedNotify=async(data:consentReqRecievedType)=>{
     }
 }
 
-export const healthInformationTransferNotify=async(data:healthInformationTransferType)=>{
+export const healthInformationTransferNotify = async (data: healthInformationTransferType) => {
     try {
-        const res=await abdmRequest({
-            method:"POST",
-            url:`${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/notify`,
-            headers:{
-                "X-CM-ID":"sbx",
+        const res = await abdmRequest({
+            method: "POST",
+            url: `${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/notify`,
+            headers: {
+                "X-CM-ID": "sbx",
             },
-            data:{
-                notification:{
-                    consentId:data.consentId,
-                    transactionId:data.transactionId,
-                    doneAt:data.doneAt,
-                    notifier:{
-                        type:data.notifierType,
-                        id:data.notificationId
+            data: {
+                notification: {
+                    consentId: data.consentId,
+                    transactionId: data.transactionId,
+                    doneAt: data.doneAt,
+                    notifier: {
+                        type: data.notifierType,
+                        id: data.notificationId
                     },
-                    statusNotification:{
-                        sessionStatus:data.sessionStatus,
-                        hipId:data.hipId,
-                        statusResponses:data.statusResponses
+                    statusNotification: {
+                        sessionStatus: data.sessionStatus,
+                        hipId: data.hipId,
+                        statusResponses: data.statusResponses
                     }
                 }
             }
@@ -316,17 +330,17 @@ export const healthInformationTransferNotify=async(data:healthInformationTransfe
 
 
 
-export const pushHealthInformation=async(transactionId:string)=>{
-    const dataPushDetails=await prisma.abdmHipDataPush.findUnique({where:{transactionId}});
-    if(!dataPushDetails)throw new AppError('Data push details not found',404);
+export const pushHealthInformation = async (transactionId: string) => {
+    const dataPushDetails = await prisma.abdmHipDataPush.findUnique({ where: { transactionId } });
+    if (!dataPushDetails) throw new AppError('Data push details not found', 404);
 
-    const dataPushUrl=dataPushDetails.dataPushUrl;
-    const from=dataPushDetails.dateFrom;
-    const to=dataPushDetails.dateTo;
-    const keymaterial=dataPushDetails.keyMaterial;
-    const consentId=dataPushDetails.consentId;
+    const dataPushUrl = dataPushDetails.dataPushUrl;
+    const from = dataPushDetails.dateFrom;
+    const to = dataPushDetails.dateTo;
+    const keymaterial = dataPushDetails.keyMaterial;
+    const consentId = dataPushDetails.consentId;
 
-    const dataDetails=await prisma.abdmHipConsent.findUnique({where:{consentId}});
+    const dataDetails = await prisma.abdmHipConsent.findUnique({ where: { consentId } });
     if (!dataDetails) throw new AppError('Consent not found', 404);
     if (dataDetails.status !== 'GRANTED') throw new AppError('Consent not active', 403);
 

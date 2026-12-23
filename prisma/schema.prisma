@@ -1744,7 +1744,6 @@ model IcdCode {
   @@map("icd_codes")
 }
 
-
 // ============================================================
 // 2. AUTH / USERS
 // ============================================================
@@ -1774,7 +1773,7 @@ model User {
 
   tenant                         Tenant                       @relation(fields: [tenantId], references: [id])
   patients                       Patient[]
-  abdmHiuConsentRequests            AbdmHiuConsentRequest[]
+  abdmHiuConsentRequests         AbdmHiuConsentRequest[]
   doctorProfile                  DoctorProfile?
   staffProfile                   StaffProfile?
   userRoles                      UserRole[]                   @relation("UserRoleUser")
@@ -2317,12 +2316,12 @@ model Patient {
   consents                  PatientConsent[]
   privacySettings           PatientPrivacySetting?
   abhaSyncLogs              AbhaSyncLog[]
-  abdmHiuConsentRequests       AbdmHiuConsentRequest[]
-  abdmHiuDataRequests          AbdmHiuDataRequest[]
+  abdmHiuConsentRequests    AbdmHiuConsentRequest[]
+  abdmHiuDataRequests       AbdmHiuDataRequest[]
   abdmHipLinkTokens         AbdmHipLinkToken[]
   abdmHipCareContextLinks   AbdmHipCareContextLink[]
-  AbdmUserCareContextLink          AbdmUserCareContextLink[]
-  AbdmHipConsent   AbdmHipConsent[]
+  AbdmUserCareContextLink   AbdmUserCareContextLink[]
+  AbdmHipConsent            AbdmHipConsent[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -2490,11 +2489,11 @@ model FastTrackCode {
 // fields are typed columns (queryable); belongings are a JSON string list; each
 // documented injury is its own row (queryable/forensic) in MedicoLegalInjury.
 model MedicoLegalRecord {
-  id          String  @id @default(uuid())
-  tenantId    String  @map("tenant_id")
-  patientId   String  @map("patient_id")
-  admissionId String  @map("admission_id")
-  visitId     String? @map("visit_id")
+  id                   String    @id @default(uuid())
+  tenantId             String    @map("tenant_id")
+  patientId            String    @map("patient_id")
+  admissionId          String    @map("admission_id")
+  visitId              String?   @map("visit_id")
   isMlc                Boolean   @default(false) @map("is_mlc")
   mlcSerialNumber      String?   @map("mlc_serial_number")
   policeStation        String?   @map("police_station")
@@ -2541,23 +2540,23 @@ model IntoxicationExam {
   admissionId String  @map("admission_id")
   visitId     String? @map("visit_id")
 
-  alcoholSmell      String? @map("alcohol_smell")       // Strong | Mild | Absent
-  speech            String? @map("speech")              // Slurred | Incoherent | Normal
-  pupilsConjunctiva String? @map("pupils_conjunctiva")  // Dilated-Sluggish | Pinpoint | Normal
-  gaitBalance       String? @map("gait_balance")        // Staggering | Unable-to-stand | Steady
-  rombergSign       String? @map("romberg_sign")        // Positive | Negative
-  fingerToNose      String? @map("finger_to_nose")      // Inaccurate | Past-pointing | Normal
+  alcoholSmell      String? @map("alcohol_smell") // Strong | Mild | Absent
+  speech            String? @map("speech") // Slurred | Incoherent | Normal
+  pupilsConjunctiva String? @map("pupils_conjunctiva") // Dilated-Sluggish | Pinpoint | Normal
+  gaitBalance       String? @map("gait_balance") // Staggering | Unable-to-stand | Steady
+  rombergSign       String? @map("romberg_sign") // Positive | Negative
+  fingerToNose      String? @map("finger_to_nose") // Inaccurate | Past-pointing | Normal
 
   recordedBac Decimal? @map("recorded_bac") @db.Decimal(6, 2) // mg/dL
 
   opinion String? // consumed_under_influence | consumed_not_under_influence | no_evidence
 
-  examinerName  String?   @map("examiner_name")
-  examinerNmcNo String?   @map("examiner_nmc_no")
-  examinedAt    DateTime? @map("examined_at")
-  witnessName          String? @map("witness_name")
-  witnessBuckleNo      String? @map("witness_buckle_no")
-  witnessPoliceStation String? @map("witness_police_station")
+  examinerName         String?   @map("examiner_name")
+  examinerNmcNo        String?   @map("examiner_nmc_no")
+  examinedAt           DateTime? @map("examined_at")
+  witnessName          String?   @map("witness_name")
+  witnessBuckleNo      String?   @map("witness_buckle_no")
+  witnessPoliceStation String?   @map("witness_police_station")
 
   createdBy String?  @map("created_by")
   createdAt DateTime @default(now()) @map("created_at")
@@ -2802,19 +2801,19 @@ model AbhaSyncLog {
 // ============================================================
 
 model DoctorProfile {
-  id               String   @id @default(uuid())
-  userId           String   @unique @map("user_id")
-  tenantId         String   @map("tenant_id")
-  departmentId     String   @map("department_id")
-  specialization   String?  @db.VarChar(255)
+  id               String           @id @default(uuid())
+  userId           String           @unique @map("user_id")
+  tenantId         String           @map("tenant_id")
+  departmentId     String           @map("department_id")
+  specialization   String?          @db.VarChar(255)
   specialty        DoctorSpecialty? @map("specialty")
   qualifications   String?
-  licenseNumber    String?  @map("license_number") @db.VarChar(100)
-  issuingCouncil   String?  @map("issuing_council") @db.VarChar(255)
-  licenseExpiry    DateTime? @map("license_expiry") @db.Date
-  signatureUrl     String?  @map("signature_url")
-  experienceYears  Int?     @map("experience_years")
-  consultationFee  Decimal? @map("consultation_fee") @db.Decimal(10, 2)
+  licenseNumber    String?          @map("license_number") @db.VarChar(100)
+  issuingCouncil   String?          @map("issuing_council") @db.VarChar(255)
+  licenseExpiry    DateTime?        @map("license_expiry") @db.Date
+  signatureUrl     String?          @map("signature_url")
+  experienceYears  Int?             @map("experience_years")
+  consultationFee  Decimal?         @map("consultation_fee") @db.Decimal(10, 2)
   // Days after a paid consultation with THIS doctor during which a return
   // visit carries no consultation fee. Per doctor, not per hospital: the window
   // that suits a surgeon reviewing a post-op wound is not the one for a
@@ -2822,11 +2821,11 @@ model DoctorProfile {
   // This is the doctor's override of the free days in FollowUpFeeRule. Null =
   // use the department/hospital default; 0 = none, even when a default exists.
   // With no rule set anywhere both mean "no free follow-up", as they always did.
-  freeFollowUpDays Int?     @map("free_follow_up_days")
+  freeFollowUpDays Int?             @map("free_follow_up_days")
   bio              String?
-  isAvailable      Boolean  @default(true) @map("is_available")
-  createdAt        DateTime @default(now()) @map("created_at")
-  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at")
+  isAvailable      Boolean          @default(true) @map("is_available")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at")
 
   user                     User                     @relation(fields: [userId], references: [id])
   tenant                   Tenant                   @relation(fields: [tenantId], references: [id])
@@ -4234,7 +4233,7 @@ model LabTestCatalog {
 
   // FK to the platform LOINC master (by its primary key). Null for
   // custom/local rows that were not cloned from LOINC.
-  loincMasterId  String?            @map("loinc_master_id")
+  loincMasterId String? @map("loinc_master_id")
 
   tenant         Tenant             @relation(fields: [tenantId], references: [id])
   template       LabTestTemplate?   @relation(fields: [templateId], references: [id])
@@ -5231,9 +5230,9 @@ model GstFiledPeriod {
   lockedAt      DateTime? @map("locked_at")
   lockedBy      String?   @map("locked_by")
 
-  tenant Tenant @relation(fields: [tenantId], references: [id])
-  filer  User?  @relation("GstPeriodFiler", fields: [filedBy], references: [id])
-  locker User?  @relation("GstPeriodLocker", fields: [lockedBy], references: [id])
+  tenant  Tenant                  @relation(fields: [tenantId], references: [id])
+  filer   User?                   @relation("GstPeriodFiler", fields: [filedBy], references: [id])
+  locker  User?                   @relation("GstPeriodLocker", fields: [lockedBy], references: [id])
   /// Gap 281: every reopen, correction and re-lock, oldest first.
   history GstFiledPeriodHistory[]
 
@@ -6392,56 +6391,56 @@ model DispensingRecord {
 }
 
 model DrugReturn {
-  id                 String           @id @default(uuid())
-  tenantId           String           @map("tenant_id")
-  returnType         ReturnType       @map("return_type")
+  id                       String           @id @default(uuid())
+  tenantId                 String           @map("tenant_id")
+  returnType               ReturnType       @map("return_type")
   // Nullable: a counter_return need not name a specific batch — the medicine is
   // identified by drugId and the batch/expiry are optional free-text fields.
-  drugBatchId        String?          @map("drug_batch_id")
+  drugBatchId              String?          @map("drug_batch_id")
   // The medicine being returned. Set for counter_return (picked from the
   // formulary); for patient/vendor returns the drug is reached via drugBatch.
-  drugId             String?          @map("drug_id")
+  drugId                   String?          @map("drug_id")
   // Free-text batch + expiry captured on a counter_return when the staff knows
   // them but they are not (yet) a tracked DrugBatch. Both optional.
-  batchNumber        String?          @map("batch_number") @db.VarChar(100)
-  expiryDate         DateTime?        @map("expiry_date") @db.Date
-  patientId          String?          @map("patient_id")
-  supplierId         String?          @map("supplier_id")
-  quantity           Int
-  reason             String?
-  processedBy        String?          @map("processed_by")
-  status             DrugReturnStatus @default(pending)
+  batchNumber              String?          @map("batch_number") @db.VarChar(100)
+  expiryDate               DateTime?        @map("expiry_date") @db.Date
+  patientId                String?          @map("patient_id")
+  supplierId               String?          @map("supplier_id")
+  quantity                 Int
+  reason                   String?
+  processedBy              String?          @map("processed_by")
+  status                   DrugReturnStatus @default(pending)
   // Billing linkage for patient returns. dispensingRecordId points at the
   // original sale line so the return is bounded by what was dispensed; billId
   // is the invoice it was sold on. saleUnit/unitPrice mirror the sale economics
   // (per BASE unit) so refundAmount is the money actually returned to the
   // patient (qty * unitPrice net of the line discount, GST-inclusive). refundId
   // is the Refund row created when the return is approved.
-  dispensingRecordId String?          @map("dispensing_record_id")
-  billId             String?          @map("bill_id")
-  saleUnit           String?          @map("sale_unit") @db.VarChar(10)
-  unitPrice          Decimal?         @map("unit_price") @db.Decimal(12, 2)
-  refundAmount       Decimal?         @map("refund_amount") @db.Decimal(12, 2)
-  refundId           String?          @unique @map("refund_id")
+  dispensingRecordId       String?          @map("dispensing_record_id")
+  billId                   String?          @map("bill_id")
+  saleUnit                 String?          @map("sale_unit") @db.VarChar(10)
+  unitPrice                Decimal?         @map("unit_price") @db.Decimal(12, 2)
+  refundAmount             Decimal?         @map("refund_amount") @db.Decimal(12, 2)
+  refundId                 String?          @unique @map("refund_id")
   // G5 vendor returns (expired / damaged stock back to the distributor): the
   // supplier's credit note reference + the credited value. Drives the Supplier
   // Credit Notes report. On approval a vendor return REDUCES stock.
-  creditNoteNumber   String?          @map("credit_note_number") @db.VarChar(80)
-  creditAmount       Decimal?         @map("credit_amount") @db.Decimal(12, 2)
+  creditNoteNumber         String?          @map("credit_note_number") @db.VarChar(80)
+  creditAmount             Decimal?         @map("credit_amount") @db.Decimal(12, 2)
   // One vendor return can cover several medicines. The lines share a group id
   // and a human-readable return number so the supplier's single credit note
   // maps to a single return, not to one row per batch. Nullable: a return
   // raised before this (or any patient/counter return) simply has no group.
-  returnGroupId      String?          @map("return_group_id") @db.Uuid
-  returnNumber       String?          @map("return_number") @db.VarChar(40)
+  returnGroupId            String?          @map("return_group_id") @db.Uuid
+  returnNumber             String?          @map("return_number") @db.VarChar(40)
   // ── E-way bill (report D-3) ──
   // A vendor return is the one movement in this hospital where goods actually
   // travel on a public road; a ward transfer and a pharmacy issue never leave
   // the building. Whether a bill is needed at all is the hospital's own
   // `eWayBillApplicable` setting and the threshold on it, never a number
   // compiled in here.
-  ewayBillNumber     String?          @map("eway_bill_number") @db.VarChar(20)
-  ewayBillDate       DateTime?        @map("eway_bill_date")
+  ewayBillNumber           String?          @map("eway_bill_number") @db.VarChar(20)
+  ewayBillDate             DateTime?        @map("eway_bill_date")
   // G-5 (gap #266): the portal state of that e-way bill, written on every line
   // of the return. 'pending' (sent, awaiting the answer) | 'generated' |
   // 'failed' (the portal's words in ewayBillError; D-3 offers Retry) |
@@ -6459,12 +6458,12 @@ model DrugReturn {
   ewayBillCancelRemark     String?          @map("eway_bill_cancel_remark") @db.VarChar(100)
   // G-12: input tax to reverse on a vendor return, copied from the purchase
   // batch at the rate PAID (not today's rate) with the batch's own head split.
-  inputGstPercent    Decimal?         @map("input_gst_percent") @db.Decimal(5, 2)
-  inputTaxableValue  Decimal?         @map("input_taxable_value") @db.Decimal(12, 2)
-  inputCgst          Decimal?         @map("input_cgst") @db.Decimal(12, 2)
-  inputSgst          Decimal?         @map("input_sgst") @db.Decimal(12, 2)
-  inputIgst          Decimal?         @map("input_igst") @db.Decimal(12, 2)
-  createdAt          DateTime         @default(now()) @map("created_at")
+  inputGstPercent          Decimal?         @map("input_gst_percent") @db.Decimal(5, 2)
+  inputTaxableValue        Decimal?         @map("input_taxable_value") @db.Decimal(12, 2)
+  inputCgst                Decimal?         @map("input_cgst") @db.Decimal(12, 2)
+  inputSgst                Decimal?         @map("input_sgst") @db.Decimal(12, 2)
+  inputIgst                Decimal?         @map("input_igst") @db.Decimal(12, 2)
+  createdAt                DateTime         @default(now()) @map("created_at")
 
   tenant           Tenant            @relation(fields: [tenantId], references: [id])
   drugBatch        DrugBatch?        @relation(fields: [drugBatchId], references: [id])
@@ -7090,44 +7089,44 @@ model InventorySetting {
 // ============================================================
 
 model ServiceTariff {
-  id             String                @id @default(uuid())
-  tenantId       String                @map("tenant_id")
-  serviceName    String                @map("service_name") @db.VarChar(255)
-  serviceCode    String?               @map("service_code") @db.VarChar(50)
-  category       ServiceTariffCategory
-  basePrice      Decimal               @map("base_price") @db.Decimal(12, 2)
-  gstRatePercent Decimal               @default(0) @map("gst_rate_percent") @db.Decimal(4, 2)
+  id                  String                @id @default(uuid())
+  tenantId            String                @map("tenant_id")
+  serviceName         String                @map("service_name") @db.VarChar(255)
+  serviceCode         String?               @map("service_code") @db.VarChar(50)
+  category            ServiceTariffCategory
+  basePrice           Decimal               @map("base_price") @db.Decimal(12, 2)
+  gstRatePercent      Decimal               @default(0) @map("gst_rate_percent") @db.Decimal(4, 2)
   // ── GST classification ──
   // The SAC code is what the invoice prints and what GSTR-1 groups by, and it
   // is what resolves the rate. gstRatePercent above stays as the hospital's own
   // override for the rare case where its auditor differs from the master.
-  sacCode        String?               @map("sac_code") @db.VarChar(20)
+  sacCode             String?               @map("sac_code") @db.VarChar(20)
   /// 'taxable' | 'exempt' | 'nil_rated' | 'non_gst' | 'zero_rated'.
-  gstTreatment   String?               @map("gst_treatment") @db.VarChar(20)
+  gstTreatment        String?               @map("gst_treatment") @db.VarChar(20)
   /// The hospital's auditor has signed this classification off. An approved
   /// classification is never overridden by a master or by a category default.
-  gstApproved    Boolean               @default(false) @map("gst_approved")
+  gstApproved         Boolean               @default(false) @map("gst_approved")
   /// A non-therapeutic procedure — cosmetic surgery, elective aesthetic work.
   /// Taxable however the rest of the surgery list is classified, and the code
   /// alone cannot tell the two apart.
-  isCosmetic     Boolean               @default(false) @map("is_cosmetic")
+  isCosmetic          Boolean               @default(false) @map("is_cosmetic")
   /// G-3: the day this classification (SAC / treatment / rate) starts to apply.
   /// Null = always. A bill dated earlier resolves through the SAC master.
-  gstEffectiveFrom DateTime?           @map("gst_effective_from") @db.Date
+  gstEffectiveFrom    DateTime?             @map("gst_effective_from") @db.Date
   // For imaging (category=radiology) tariffs: which modality this study runs on,
   // so the doctor's catalog search can route a picked study to the right
   // ImagingType when ordering. Null for non-imaging categories.
-  modality       ImagingType?          @map("modality")
+  modality            ImagingType?          @map("modality")
   /// Gap 352: OT component charges on a surgery/procedure tariff. When any is
   /// set, Complete posts one bill line per non-zero component INSTEAD of
   /// basePrice (never both). Null = not configured; 0 is a real price.
-  otTheatreCharge     Decimal?         @map("ot_theatre_charge") @db.Decimal(12, 2)
-  otSurgeonCharge     Decimal?         @map("ot_surgeon_charge") @db.Decimal(12, 2)
-  otAnaesthesiaCharge Decimal?         @map("ot_anaesthesia_charge") @db.Decimal(12, 2)
-  otAssistantCharge   Decimal?         @map("ot_assistant_charge") @db.Decimal(12, 2)
-  isActive       Boolean               @default(true) @map("is_active")
-  createdAt      DateTime              @default(now()) @map("created_at")
-  updatedAt      DateTime              @default(now()) @updatedAt @map("updated_at")
+  otTheatreCharge     Decimal?              @map("ot_theatre_charge") @db.Decimal(12, 2)
+  otSurgeonCharge     Decimal?              @map("ot_surgeon_charge") @db.Decimal(12, 2)
+  otAnaesthesiaCharge Decimal?              @map("ot_anaesthesia_charge") @db.Decimal(12, 2)
+  otAssistantCharge   Decimal?              @map("ot_assistant_charge") @db.Decimal(12, 2)
+  isActive            Boolean               @default(true) @map("is_active")
+  createdAt           DateTime              @default(now()) @map("created_at")
+  updatedAt           DateTime              @default(now()) @updatedAt @map("updated_at")
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id])
   billItems  BillItem[]
@@ -7156,27 +7155,27 @@ model Bill {
   // the same money broken out the way every GST return asks for it, plus the
   // three facts that decide the split. They are SNAPSHOTS: the hospital's GSTIN
   // may change, but this bill was raised under the one recorded here.
-  taxableValue           Decimal @default(0) @map("taxable_value") @db.Decimal(12, 2)
-  cgstAmount             Decimal @default(0) @map("cgst_amount") @db.Decimal(12, 2)
-  sgstAmount             Decimal @default(0) @map("sgst_amount") @db.Decimal(12, 2)
-  igstAmount             Decimal @default(0) @map("igst_amount") @db.Decimal(12, 2)
-  cessAmount             Decimal @default(0) @map("cess_amount") @db.Decimal(12, 2)
-  roundOff               Decimal @default(0) @map("round_off") @db.Decimal(6, 2)
-  supplierGstin          String? @map("supplier_gstin") @db.VarChar(15)
-  supplierStateCode      String? @map("supplier_state_code") @db.VarChar(2)
+  taxableValue               Decimal @default(0) @map("taxable_value") @db.Decimal(12, 2)
+  cgstAmount                 Decimal @default(0) @map("cgst_amount") @db.Decimal(12, 2)
+  sgstAmount                 Decimal @default(0) @map("sgst_amount") @db.Decimal(12, 2)
+  igstAmount                 Decimal @default(0) @map("igst_amount") @db.Decimal(12, 2)
+  cessAmount                 Decimal @default(0) @map("cess_amount") @db.Decimal(12, 2)
+  roundOff                   Decimal @default(0) @map("round_off") @db.Decimal(6, 2)
+  supplierGstin              String? @map("supplier_gstin") @db.VarChar(15)
+  supplierStateCode          String? @map("supplier_state_code") @db.VarChar(2)
   /// Set only for a B2B document — a corporate, insurer or TPA with a GSTIN.
-  recipientGstin         String? @map("recipient_gstin") @db.VarChar(15)
+  recipientGstin             String? @map("recipient_gstin") @db.VarChar(15)
   /// G-4: the B2B buyer's legal name and address, printed on the invoice.
-  recipientLegalName     String? @map("recipient_legal_name") @db.VarChar(200)
-  recipientAddress       String? @map("recipient_address") @db.VarChar(500)
-  placeOfSupplyStateCode String? @map("place_of_supply_state_code") @db.VarChar(2)
-  isInterState           Boolean @default(false) @map("is_inter_state")
+  recipientLegalName         String? @map("recipient_legal_name") @db.VarChar(200)
+  recipientAddress           String? @map("recipient_address") @db.VarChar(500)
+  placeOfSupplyStateCode     String? @map("place_of_supply_state_code") @db.VarChar(2)
+  isInterState               Boolean @default(false) @map("is_inter_state")
   /// #265: 'performed_at_hospital' (default: place of supply is the hospital's
   /// own state, whoever the buyer is) | 'goods_shipped' | 'off_site_service'.
-  supplyType             String  @default("performed_at_hospital") @map("supply_type") @db.VarChar(30)
+  supplyType                 String  @default("performed_at_hospital") @map("supply_type") @db.VarChar(30)
   /// #265: where shipped goods / an off-site service go. Null otherwise.
   supplyDestinationStateCode String? @map("supply_destination_state_code") @db.VarChar(2)
-  supplyTypeReason       String? @map("supply_type_reason") @db.VarChar(255)
+  supplyTypeReason           String? @map("supply_type_reason") @db.VarChar(255)
 
   // ── The document this bill IS ──
   // billNumber above is the internal reference and resets daily. An invoice
@@ -7568,21 +7567,21 @@ model MarginDiscountRule {
 // ============================================================
 
 model Insurer {
-  id            String   @id @default(uuid())
-  tenantId      String   @map("tenant_id")
-  name          String   @db.VarChar(255)
-  contactPerson String?  @map("contact_person") @db.VarChar(100)
-  phone         String?  @db.VarChar(20)
-  email         String?  @db.VarChar(255)
+  id            String    @id @default(uuid())
+  tenantId      String    @map("tenant_id")
+  name          String    @db.VarChar(255)
+  contactPerson String?   @map("contact_person") @db.VarChar(100)
+  phone         String?   @db.VarChar(20)
+  email         String?   @db.VarChar(255)
   address       String?
   /// The payer's own GST registration. Without it no B2B invoice can be raised
   /// against this party, and the whole IGST path is unreachable.
-  gstin         String?  @db.VarChar(15)
+  gstin         String?   @db.VarChar(15)
   /// Always the first two digits of the GSTIN — derived, never typed, so the
   /// two cannot drift apart. Decides CGST+SGST against IGST.
-  stateCode     String?  @map("state_code") @db.VarChar(2)
-  isActive      Boolean  @default(true) @map("is_active")
-  createdAt     DateTime @default(now()) @map("created_at")
+  stateCode     String?   @map("state_code") @db.VarChar(2)
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
   /// Gap 293: set when this record was merged into another (the kept record).
   /// A merged record is deactivated, never deleted, so old references and the
   /// audit trail still resolve.
@@ -7597,21 +7596,21 @@ model Insurer {
 }
 
 model TpaProvider {
-  id            String   @id @default(uuid())
-  tenantId      String   @map("tenant_id")
-  name          String   @db.VarChar(255)
-  contactPerson String?  @map("contact_person") @db.VarChar(100)
-  phone         String?  @db.VarChar(20)
-  email         String?  @db.VarChar(255)
+  id            String    @id @default(uuid())
+  tenantId      String    @map("tenant_id")
+  name          String    @db.VarChar(255)
+  contactPerson String?   @map("contact_person") @db.VarChar(100)
+  phone         String?   @db.VarChar(20)
+  email         String?   @db.VarChar(255)
   address       String?
   /// The payer's own GST registration. Without it no B2B invoice can be raised
   /// against this party, and the whole IGST path is unreachable.
-  gstin         String?  @db.VarChar(15)
+  gstin         String?   @db.VarChar(15)
   /// Always the first two digits of the GSTIN — derived, never typed, so the
   /// two cannot drift apart. Decides CGST+SGST against IGST.
-  stateCode     String?  @map("state_code") @db.VarChar(2)
-  isActive      Boolean  @default(true) @map("is_active")
-  createdAt     DateTime @default(now()) @map("created_at")
+  stateCode     String?   @map("state_code") @db.VarChar(2)
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
   /// Gap 293: set when this record was merged into another (the kept record).
   /// A merged record is deactivated, never deleted, so old references and the
   /// audit trail still resolve.
@@ -9268,41 +9267,40 @@ model HospitalFormSubmission {
 
 enum CalculatorScope {
   personal // created by a doctor, visible only to them
-  shared   // hospital-wide, visible to all doctors of the mapped specialties
+  shared // hospital-wide, visible to all doctors of the mapped specialties
 }
 
 model Calculator {
-  id                 String          @id @default(uuid())
-  tenantId           String          @map("tenant_id")
+  id       String @id @default(uuid())
+  tenantId String @map("tenant_id")
 
-  name               String          @db.VarChar(255)
-  description        String?
+  name        String  @db.VarChar(255)
+  description String?
 
   // The math using variable IDs, e.g. "wt / (ht*ht)"
-  expression         String
-  resultUnit         String?         @map("result_unit") @db.VarChar(50)
-  resultDecimals     Int             @default(2) @map("result_decimals") @db.SmallInt
+  expression     String
+  resultUnit     String? @map("result_unit") @db.VarChar(50)
+  resultDecimals Int     @default(2) @map("result_decimals") @db.SmallInt
 
   // The dynamic input fields and interpretation bands. Shapes match the
   // frontend zod schema (calculatorVariableSchema / calculatorBandSchema).
-  variables          Json            @default("[]")
-  bands              Json            @default("[]")
+  variables Json @default("[]")
+  bands     Json @default("[]")
 
-  scope              CalculatorScope @default(personal)
-  createdById        String          @map("created_by_id")
-  isActive           Boolean         @default(true) @map("is_active")
+  scope       CalculatorScope @default(personal)
+  createdById String          @map("created_by_id")
+  isActive    Boolean         @default(true) @map("is_active")
 
-  createdAt          DateTime        @default(now()) @map("created_at")
-  updatedAt          DateTime        @default(now()) @updatedAt @map("updated_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
-  tenant             Tenant          @relation(fields: [tenantId], references: [id])
-  createdBy          User            @relation(fields: [createdById], references: [id])
+  tenant    Tenant @relation(fields: [tenantId], references: [id])
+  createdBy User   @relation(fields: [createdById], references: [id])
 
   @@index([tenantId, scope])
   @@index([createdById])
   @@map("calculators")
 }
-
 
 model CdssPage {
   id         String   @id @default(uuid())
@@ -9324,163 +9322,154 @@ model CdssPage {
 }
 
 model CdssChunk {
-  id         String   @id @default(uuid())
+  id String @id @default(uuid())
 
-  pageId     String   @map("page_id")
-  page       CdssPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  pageId String   @map("page_id")
+  page   CdssPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
 
-  chunkIndex Int      @map("chunk_index")
-  chunkText  String   @map("chunk_text")
+  chunkIndex Int    @map("chunk_index")
+  chunkText  String @map("chunk_text")
 
-  embedding  Unsupported("vector(768)")?
+  embedding Unsupported("vector(768)")?
 
-  createdAt  DateTime @default(now()) @map("created_at")
+  createdAt DateTime @default(now()) @map("created_at")
 
   @@index([pageId])
   @@map("cdss_chunks")
 }
 
-
-
 model CdssPageImage {
-  id         String   @id @default(uuid())
-  sourceId   String   @map("source_id")
+  id         String  @id @default(uuid())
+  sourceId   String  @map("source_id")
   collection String
   category   String?
   specialty  String?
-  fileName   String   @map("file_name")
-  sourcePath String?  @map("source_path")
+  fileName   String  @map("file_name")
+  sourcePath String? @map("source_path")
   page       Int
 
   // Optional: where the rendered page image is stored (for debugging / serving).
-  imagePath  String?  @map("image_path")
+  imagePath String? @map("image_path")
 
   // Multimodal page-image embedding (voyage-multimodal-3 = 1024 dims).
-  embedding  Unsupported("vector(1024)")?
+  embedding Unsupported("vector(1024)")?
 
-  createdAt  DateTime @default(now()) @map("created_at")
+  createdAt DateTime @default(now()) @map("created_at")
 
   @@index([sourceId])
   @@index([specialty])
   @@map("cdss_page_images")
 }
 
-
 model AiModel {
-  id         String   @id @default(uuid())
-  key        String   @unique @db.VarChar(40)
-  label      String   @db.VarChar(100)
-  provider   String   @db.VarChar(20)
-  modelName  String   @map("model_name") @db.VarChar(200)
-  baseUrl    String?  @map("base_url") @db.VarChar(300)
-  enabled    Boolean  @default(true)
-  sortOrder  Int      @default(0) @map("sort_order")
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+  id        String   @id @default(uuid())
+  key       String   @unique @db.VarChar(40)
+  label     String   @db.VarChar(100)
+  provider  String   @db.VarChar(20)
+  modelName String   @map("model_name") @db.VarChar(200)
+  baseUrl   String?  @map("base_url") @db.VarChar(300)
+  enabled   Boolean  @default(true)
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@map("ai_model")
 }
 
-
-
-
 enum UrineCharacter {
-  clear_amber        @map("clear_amber")
-  hazy_cloudy        @map("hazy_cloudy")
-  hematuria          @map("hematuria")
-  concentrated_dark  @map("concentrated_dark")
+  clear_amber       @map("clear_amber")
+  hazy_cloudy       @map("hazy_cloudy")
+  hematuria         @map("hematuria")
+  concentrated_dark @map("concentrated_dark")
 }
 
 model IcuFluidBalance {
-  id            String          @id @default(uuid())
-  tenantId      String          @map("tenant_id")
-  admissionId   String          @map("admission_id")
-  patientId     String          @map("patient_id")
+  id          String @id @default(uuid())
+  tenantId    String @map("tenant_id")
+  admissionId String @map("admission_id")
+  patientId   String @map("patient_id")
 
   // "Hour (IST)" entry time — one row per hourly charting.
-  recordedAt    DateTime        @map("recorded_at")
+  recordedAt DateTime @map("recorded_at")
 
   // Fluid IN / OUT, all in mL (unit in column name).
-  ivCrystMl     Int?            @map("iv_cryst_ml")
-  bloodProdMl   Int?            @map("blood_prod_ml")
-  carrierMedMl  Int?            @map("carrier_med_ml")
-  enteralMl     Int?            @map("enteral_ml")
-  foleyUrineMl  Int?            @map("foley_urine_ml")
-  drainsIcdMl   Int?            @map("drains_icd_ml")
+  ivCrystMl    Int? @map("iv_cryst_ml")
+  bloodProdMl  Int? @map("blood_prod_ml")
+  carrierMedMl Int? @map("carrier_med_ml")
+  enteralMl    Int? @map("enteral_ml")
+  foleyUrineMl Int? @map("foley_urine_ml")
+  drainsIcdMl  Int? @map("drains_icd_ml")
 
   urineCharacter UrineCharacter? @map("urine_character")
 
-  recordedById  String?         @map("recorded_by_id")
-  createdAt     DateTime        @default(now()) @map("created_at")
-  updatedAt     DateTime        @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_fluid_balance")
 }
 
 enum VentMode {
-  prvc        @map("prvc")
-  vcv         @map("vcv")
-  pcv         @map("pcv")
-  psv         @map("psv")
-  niv_bipap   @map("niv_bipap")
-  hfnc        @map("hfnc")
+  prvc      @map("prvc")
+  vcv       @map("vcv")
+  pcv       @map("pcv")
+  psv       @map("psv")
+  niv_bipap @map("niv_bipap")
+  hfnc      @map("hfnc")
 }
 
 model IcuAbgVent {
-  id              String    @id @default(uuid())
-  tenantId        String    @map("tenant_id")
-  admissionId     String    @map("admission_id")
-  patientId       String    @map("patient_id")
-  recordedAt      DateTime  @map("recorded_at")
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  admissionId String   @map("admission_id")
+  patientId   String   @map("patient_id")
+  recordedAt  DateTime @map("recorded_at")
 
   // Blood gas values (unit in column name; pH is unitless)
-  ph              Decimal?  @db.Decimal(4, 2)
-  paO2Mmhg        Decimal?  @map("pao2_mmhg")      @db.Decimal(6, 2)
-  paCo2Mmhg       Decimal?  @map("paco2_mmhg")     @db.Decimal(6, 2)
-  hco3Meql        Decimal?  @map("hco3_meql")      @db.Decimal(6, 2)
-  baseExcessMeql  Decimal?  @map("base_excess_meql") @db.Decimal(6, 2)
-  lactateMmoll    Decimal?  @map("lactate_mmoll")  @db.Decimal(5, 2)
-  fio2Pct         Decimal?  @map("fio2_pct")       @db.Decimal(5, 2)
-  sodiumMeql      Decimal?  @map("sodium_meql")    @db.Decimal(6, 2)
-  chlorideMeql    Decimal?  @map("chloride_meql")  @db.Decimal(6, 2)
+  ph             Decimal? @db.Decimal(4, 2)
+  paO2Mmhg       Decimal? @map("pao2_mmhg") @db.Decimal(6, 2)
+  paCo2Mmhg      Decimal? @map("paco2_mmhg") @db.Decimal(6, 2)
+  hco3Meql       Decimal? @map("hco3_meql") @db.Decimal(6, 2)
+  baseExcessMeql Decimal? @map("base_excess_meql") @db.Decimal(6, 2)
+  lactateMmoll   Decimal? @map("lactate_mmoll") @db.Decimal(5, 2)
+  fio2Pct        Decimal? @map("fio2_pct") @db.Decimal(5, 2)
+  sodiumMeql     Decimal? @map("sodium_meql") @db.Decimal(6, 2)
+  chlorideMeql   Decimal? @map("chloride_meql") @db.Decimal(6, 2)
 
   // Ventilator settings
-  mode            VentMode? @map("mode")
-  tidalVolumeMl   Int?      @map("tidal_volume_ml")
-  peepCmh2o       Decimal?  @map("peep_cmh2o")     @db.Decimal(5, 2)
-  pipCmh2o        Decimal?  @map("pip_cmh2o")      @db.Decimal(5, 2)
-  pplatCmh2o      Decimal?  @map("pplat_cmh2o")    @db.Decimal(5, 2)
-  breathingRatePerMin Int?  @map("breathing_rate_per_min")
-  ettCuffCmh2o    Decimal?  @map("ett_cuff_cmh2o") @db.Decimal(5, 2)
+  mode                VentMode? @map("mode")
+  tidalVolumeMl       Int?      @map("tidal_volume_ml")
+  peepCmh2o           Decimal?  @map("peep_cmh2o") @db.Decimal(5, 2)
+  pipCmh2o            Decimal?  @map("pip_cmh2o") @db.Decimal(5, 2)
+  pplatCmh2o          Decimal?  @map("pplat_cmh2o") @db.Decimal(5, 2)
+  breathingRatePerMin Int?      @map("breathing_rate_per_min")
+  ettCuffCmh2o        Decimal?  @map("ett_cuff_cmh2o") @db.Decimal(5, 2)
 
-  recordedById    String?   @map("recorded_by_id")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_abg_vent")
 }
 
-
-
-
 model IcuFastHugSepsis {
-  id                  String    @id @default(uuid())
-  tenantId            String    @map("tenant_id")
-  admissionId         String    @map("admission_id")
-  patientId           String    @map("patient_id")
-  recordedAt          DateTime  @map("recorded_at")
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  admissionId String   @map("admission_id")
+  patientId   String   @map("patient_id")
+  recordedAt  DateTime @map("recorded_at")
 
   // FAST-HUG — one line each (free text)
-  feeding             String?   @db.VarChar(255)
-  analgesia           String?   @db.VarChar(255)
-  sedation            String?   @db.VarChar(255)
-  thromboprophylaxis  String?   @db.VarChar(255)
-  headOfBed           String?   @map("head_of_bed") @db.VarChar(255)
-  ulcerProphylaxis    String?   @map("ulcer_prophylaxis") @db.VarChar(255)
-  glucoseControl      String?   @map("glucose_control") @db.VarChar(255)
-  bowelCare           String?   @map("bowel_care") @db.VarChar(255)
+  feeding            String? @db.VarChar(255)
+  analgesia          String? @db.VarChar(255)
+  sedation           String? @db.VarChar(255)
+  thromboprophylaxis String? @db.VarChar(255)
+  headOfBed          String? @map("head_of_bed") @db.VarChar(255)
+  ulcerProphylaxis   String? @map("ulcer_prophylaxis") @db.VarChar(255)
+  glucoseControl     String? @map("glucose_control") @db.VarChar(255)
+  bowelCare          String? @map("bowel_care") @db.VarChar(255)
 
   // Sepsis bundle — each a yes/no plus its detail
   bloodCulturesDone   Boolean?  @map("blood_cultures_done")
@@ -9494,154 +9483,146 @@ model IcuFastHugSepsis {
   vasopressorsStarted Boolean?  @map("vasopressors_started")
   mapTargetReached    Boolean?  @map("map_target_reached")
 
-  recordedById        String?   @map("recorded_by_id")
-  createdAt           DateTime  @default(now()) @map("created_at")
-  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_fasthug_sepsis")
 }
 
-
-
 enum InvasiveLineStatus {
-  active   @map("active")
-  removed  @map("removed")
+  active  @map("active")
+  removed @map("removed")
 }
 
 model IcuInvasiveLine {
-  id            String              @id @default(uuid())
-  tenantId      String              @map("tenant_id")
-  admissionId   String              @map("admission_id")
-  patientId     String              @map("patient_id")
+  id          String @id @default(uuid())
+  tenantId    String @map("tenant_id")
+  admissionId String @map("admission_id")
+  patientId   String @map("patient_id")
 
-  deviceType    String              @map("device_type") @db.VarChar(120)
-  status        InvasiveLineStatus  @default(active)
-  bodySite      String?             @map("body_site") @db.VarChar(120)
-  details       String?             @db.VarChar(255)
-  insertedAt    DateTime?           @map("inserted_at")
-  insertedBy    String?             @map("inserted_by") @db.VarChar(120)
-  dressingDue   DateTime?           @map("dressing_due") @db.Date
+  deviceType  String             @map("device_type") @db.VarChar(120)
+  status      InvasiveLineStatus @default(active)
+  bodySite    String?            @map("body_site") @db.VarChar(120)
+  details     String?            @db.VarChar(255)
+  insertedAt  DateTime?          @map("inserted_at")
+  insertedBy  String?            @map("inserted_by") @db.VarChar(120)
+  dressingDue DateTime?          @map("dressing_due") @db.Date
 
-  recordedById  String?             @map("recorded_by_id")
-  createdAt     DateTime            @default(now()) @map("created_at")
-  updatedAt     DateTime            @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_invasive_line")
 }
 
-
 enum InfusionPumpStatus {
-  running  @map("running")
-  paused   @map("paused")
-  stopped  @map("stopped")
+  running @map("running")
+  paused  @map("paused")
+  stopped @map("stopped")
 }
 
 model IcuInfusionPump {
-  id             String              @id @default(uuid())
-  tenantId       String              @map("tenant_id")
-  admissionId    String              @map("admission_id")
-  patientId      String              @map("patient_id")
+  id          String @id @default(uuid())
+  tenantId    String @map("tenant_id")
+  admissionId String @map("admission_id")
+  patientId   String @map("patient_id")
 
   // Noradrenaline calculator inputs (the only fields captured for now).
-  noradSyringeMg    Decimal?         @map("norad_syringe_mg") @db.Decimal(10, 3)
-  noradDoseMcgKgMin Decimal?         @map("norad_dose_mcg_kg_min") @db.Decimal(10, 4)
-  weightKg          Decimal?         @map("weight_kg") @db.Decimal(6, 2)
+  noradSyringeMg    Decimal? @map("norad_syringe_mg") @db.Decimal(10, 3)
+  noradDoseMcgKgMin Decimal? @map("norad_dose_mcg_kg_min") @db.Decimal(10, 4)
+  weightKg          Decimal? @map("weight_kg") @db.Decimal(6, 2)
 
   // Pump fields — optional for now (form only captures the norad calculator).
-  drugName       String?             @map("drug_name") @db.VarChar(120)
-  concentration  String?             @db.VarChar(120)   // e.g. "4 mg / 50 mL"
-  dose           Decimal?            @db.Decimal(10, 3)
-  doseUnit       String?             @map("dose_unit") @db.VarChar(40)   // variable unit → stored
-  rateMlhr       Decimal?            @map("rate_mlhr") @db.Decimal(8, 2)
-  status         InfusionPumpStatus  @default(running)
-  indication     String?             @db.VarChar(255)
+  drugName      String?            @map("drug_name") @db.VarChar(120)
+  concentration String?            @db.VarChar(120) // e.g. "4 mg / 50 mL"
+  dose          Decimal?           @db.Decimal(10, 3)
+  doseUnit      String?            @map("dose_unit") @db.VarChar(40) // variable unit → stored
+  rateMlhr      Decimal?           @map("rate_mlhr") @db.Decimal(8, 2)
+  status        InfusionPumpStatus @default(running)
+  indication    String?            @db.VarChar(255)
 
-  recordedById   String?             @map("recorded_by_id")
-  createdAt      DateTime            @default(now()) @map("created_at")
-  updatedAt      DateTime            @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_infusion_pump")
 }
 
-
-
-
 model IcuSeverityScore {
-  id                 String    @id @default(uuid())
-  tenantId           String    @map("tenant_id")
-  admissionId        String    @map("admission_id")
-  patientId          String    @map("patient_id")
-  recordedAt         DateTime  @map("recorded_at")
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  admissionId String   @map("admission_id")
+  patientId   String   @map("patient_id")
+  recordedAt  DateTime @map("recorded_at")
 
   // SOFA — each organ system scored 0–4
-  sofaRespiration    Int?      @map("sofa_respiration")
-  sofaCoagulation    Int?      @map("sofa_coagulation")
-  sofaLiver          Int?      @map("sofa_liver")
-  sofaCardiovascular Int?      @map("sofa_cardiovascular")
-  sofaCns            Int?      @map("sofa_cns")
-  sofaRenal          Int?      @map("sofa_renal")
-  sofaTotal          Int?      @map("sofa_total")        // auto-summed (0–24)
+  sofaRespiration    Int? @map("sofa_respiration")
+  sofaCoagulation    Int? @map("sofa_coagulation")
+  sofaLiver          Int? @map("sofa_liver")
+  sofaCardiovascular Int? @map("sofa_cardiovascular")
+  sofaCns            Int? @map("sofa_cns")
+  sofaRenal          Int? @map("sofa_renal")
+  sofaTotal          Int? @map("sofa_total") // auto-summed (0–24)
 
   // APACHE II total (0–71)
-  apacheScore        Int?      @map("apache_score")
+  apacheScore Int? @map("apache_score")
 
-  recordedById       String?   @map("recorded_by_id")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at")
+  recordedById String?  @map("recorded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([tenantId, admissionId])
   @@map("icu_severity_score")
 }
 
-
 model ConsultationSpecialtyData {
-  id          String          @id @default(uuid())
-  tenantId    String          @map("tenant_id")
-  visitId     String          @map("visit_id")
-  patientId   String          @map("patient_id")
-  doctorId    String?         @map("doctor_id")
+  id        String  @id @default(uuid())
+  tenantId  String  @map("tenant_id")
+  visitId   String  @map("visit_id")
+  patientId String  @map("patient_id")
+  doctorId  String? @map("doctor_id")
 
-  speciality  DoctorSpecialty @map("speciality")
+  speciality DoctorSpecialty @map("speciality")
 
   // Flat { fieldKey: value | { value, unit } } from the specialty form
-  data        Json            @map("data")
+  data Json @map("data")
 
-  createdById String?         @map("created_by_id")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at")
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@unique([visitId, speciality])
   @@index([tenantId, visitId])
   @@map("consultation_speciality_data")
 }
 
-
 model MccdCertificate {
-  id           String   @id @default(uuid())
-  tenantId     String   @map("tenant_id")
-  patientId    String   @map("patient_id")
-  visitId      String?  @map("visit_id")
-  admissionId  String?  @map("admission_id")
+  id          String  @id @default(uuid())
+  tenantId    String  @map("tenant_id")
+  patientId   String  @map("patient_id")
+  visitId     String? @map("visit_id")
+  admissionId String? @map("admission_id")
 
   // Deceased identifiers
-  deceasedName   String   @map("deceased_name")
+  deceasedName   String    @map("deceased_name")
   age            Int?
   gender         String?
   uhid           String?
-  ipdAdmissionNo String?  @map("ipd_admission_no")
+  ipdAdmissionNo String?   @map("ipd_admission_no")
   dateOfDeath    DateTime? @map("date_of_death") @db.Date
-  timeOfDeath    String?  @map("time_of_death")        // HH:MM
+  timeOfDeath    String?   @map("time_of_death") // HH:MM
 
   // PART I — sequence of events
-  immediateCause           String? @map("immediate_cause")
-  immediateCauseInterval   String? @map("immediate_cause_interval")
-  antecedentCause          String? @map("antecedent_cause")
-  antecedentCauseInterval  String? @map("antecedent_cause_interval")
-  underlyingCause          String? @map("underlying_cause")
-  underlyingCauseInterval  String? @map("underlying_cause_interval")
+  immediateCause          String? @map("immediate_cause")
+  immediateCauseInterval  String? @map("immediate_cause_interval")
+  antecedentCause         String? @map("antecedent_cause")
+  antecedentCauseInterval String? @map("antecedent_cause_interval")
+  underlyingCause         String? @map("underlying_cause")
+  underlyingCauseInterval String? @map("underlying_cause_interval")
 
   // PART II
   otherContributingConditions String? @map("other_contributing_conditions")
@@ -9670,57 +9651,54 @@ model MccdCertificate {
   @@map("mccd_certificates")
 }
 
-
-
 model LoincMaster {
-  id                        String   @id @default(uuid())
-  loincNum                  String   @unique @map("LOINC_NUM")
-  component                 String?  @map("COMPONENT")
-  property                  String?  @map("PROPERTY")
-  timeAspct                 String?  @map("TIME_ASPCT")
-  system                    String?  @map("SYSTEM")
-  scaleTyp                  String?  @map("SCALE_TYP")
-  methodTyp                 String?  @map("METHOD_TYP")
-  class                     String?  @map("CLASS")
-  versionLastChanged        String?  @map("VersionLastChanged")
-  chngType                  String?  @map("CHNG_TYPE")
-  definitionDescription     String?  @map("DefinitionDescription")
-  status                    String?  @map("STATUS")
-  consumerName              String?  @map("CONSUMER_NAME")
-  classType                 String?  @map("CLASSTYPE")
-  formula                   String?  @map("FORMULA")
-  exmplAnswers              String?  @map("EXMPL_ANSWERS")
-  surveyQuestText           String?  @map("SURVEY_QUEST_TEXT")
-  surveyQuestSrc            String?  @map("SURVEY_QUEST_SRC")
-  unitsRequired             String?  @map("UNITSREQUIRED")
-  relatedNames2             String?  @map("RELATEDNAMES2")
-  shortName                 String?  @map("SHORTNAME")
-  orderObs                  String?  @map("ORDER_OBS")
-  hl7FieldSubfieldId        String?  @map("HL7_FIELD_SUBFIELD_ID")
-  externalCopyrightNotice   String?  @map("EXTERNAL_COPYRIGHT_NOTICE")
-  exampleUnits              String?  @map("EXAMPLE_UNITS")
-  longCommonName            String?  @map("LONG_COMMON_NAME")
-  exampleUcumUnits          String?  @map("EXAMPLE_UCUM_UNITS")
-  statusReason              String?  @map("STATUS_REASON")
-  statusText                String?  @map("STATUS_TEXT")
-  changeReasonPublic        String?  @map("CHANGE_REASON_PUBLIC")
-  commonTestRank            String?  @map("COMMON_TEST_RANK")
-  commonOrderRank           String?  @map("COMMON_ORDER_RANK")
-  hl7AttachmentStructure    String?  @map("HL7_ATTACHMENT_STRUCTURE")
-  externalCopyrightLink     String?  @map("EXTERNAL_COPYRIGHT_LINK")
-  panelType                 String?  @map("PanelType")
-  askAtOrderEntry           String?  @map("AskAtOrderEntry")
-  associatedObservations    String?  @map("AssociatedObservations")
-  versionFirstReleased      String?  @map("VersionFirstReleased")
-  validHl7AttachmentRequest String?  @map("ValidHL7AttachmentRequest")
-  displayName               String?  @map("DisplayName")
-  createdAt                 DateTime @default(now()) @map("created_at")
-  updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at")
+  id                        String                   @id @default(uuid())
+  loincNum                  String                   @unique @map("LOINC_NUM")
+  component                 String?                  @map("COMPONENT")
+  property                  String?                  @map("PROPERTY")
+  timeAspct                 String?                  @map("TIME_ASPCT")
+  system                    String?                  @map("SYSTEM")
+  scaleTyp                  String?                  @map("SCALE_TYP")
+  methodTyp                 String?                  @map("METHOD_TYP")
+  class                     String?                  @map("CLASS")
+  versionLastChanged        String?                  @map("VersionLastChanged")
+  chngType                  String?                  @map("CHNG_TYPE")
+  definitionDescription     String?                  @map("DefinitionDescription")
+  status                    String?                  @map("STATUS")
+  consumerName              String?                  @map("CONSUMER_NAME")
+  classType                 String?                  @map("CLASSTYPE")
+  formula                   String?                  @map("FORMULA")
+  exmplAnswers              String?                  @map("EXMPL_ANSWERS")
+  surveyQuestText           String?                  @map("SURVEY_QUEST_TEXT")
+  surveyQuestSrc            String?                  @map("SURVEY_QUEST_SRC")
+  unitsRequired             String?                  @map("UNITSREQUIRED")
+  relatedNames2             String?                  @map("RELATEDNAMES2")
+  shortName                 String?                  @map("SHORTNAME")
+  orderObs                  String?                  @map("ORDER_OBS")
+  hl7FieldSubfieldId        String?                  @map("HL7_FIELD_SUBFIELD_ID")
+  externalCopyrightNotice   String?                  @map("EXTERNAL_COPYRIGHT_NOTICE")
+  exampleUnits              String?                  @map("EXAMPLE_UNITS")
+  longCommonName            String?                  @map("LONG_COMMON_NAME")
+  exampleUcumUnits          String?                  @map("EXAMPLE_UCUM_UNITS")
+  statusReason              String?                  @map("STATUS_REASON")
+  statusText                String?                  @map("STATUS_TEXT")
+  changeReasonPublic        String?                  @map("CHANGE_REASON_PUBLIC")
+  commonTestRank            String?                  @map("COMMON_TEST_RANK")
+  commonOrderRank           String?                  @map("COMMON_ORDER_RANK")
+  hl7AttachmentStructure    String?                  @map("HL7_ATTACHMENT_STRUCTURE")
+  externalCopyrightLink     String?                  @map("EXTERNAL_COPYRIGHT_LINK")
+  panelType                 String?                  @map("PanelType")
+  askAtOrderEntry           String?                  @map("AskAtOrderEntry")
+  associatedObservations    String?                  @map("AssociatedObservations")
+  versionFirstReleased      String?                  @map("VersionFirstReleased")
+  validHl7AttachmentRequest String?                  @map("ValidHL7AttachmentRequest")
+  displayName               String?                  @map("DisplayName")
+  createdAt                 DateTime                 @default(now()) @map("created_at")
+  updatedAt                 DateTime                 @default(now()) @updatedAt @map("updated_at")
   searchVector              Unsupported("tsvector")? @map("search_vector")
 
-
   // Tenant catalog rows cloned from this LOINC entry (via loincCode → loincNum).
-  catalogRows               LabTestCatalog[]
+  catalogRows LabTestCatalog[]
 
   @@index([longCommonName])
   @@index([component])
@@ -9731,60 +9709,59 @@ model LoincMaster {
   @@map("loinc_master")
 }
 
-model SnomedConcept{
-  id                          String @id @default(uuid()) 
-  conceptId                    BigInt @unique @map("concept_id")
-  effectiveTime               String @map("effective_time") @db.Char(8)
-  active                      Int    @db.SmallInt
-  moduleId                    BigInt @map("module_id") 
-  definitionStatusId          BigInt @map("definition_status_id")
+model SnomedConcept {
+  id                 String @id @default(uuid())
+  conceptId          BigInt @unique @map("concept_id")
+  effectiveTime      String @map("effective_time") @db.Char(8)
+  active             Int    @db.SmallInt
+  moduleId           BigInt @map("module_id")
+  definitionStatusId BigInt @map("definition_status_id")
 
-  descriptions                SnomedDescription[]
-  icdMappings                 SnomedICDMapping[]
+  descriptions SnomedDescription[]
+  icdMappings  SnomedICDMapping[]
 
   @@index([active])
   @@map("snomed_concept")
 }
 
+model SnomedDescription {
+  id                 String @id @default(uuid())
+  descriptionId      BigInt @unique @map("description_id")
+  effectiveTime      String @map("effective_time") @db.Char(8)
+  active             Int    @db.SmallInt
+  moduleId           BigInt @map("module_id")
+  conceptId          BigInt @map("concept_id")
+  languageCode       String @map("language_code") @db.VarChar(8)
+  typeId             BigInt @map("type_id")
+  term               String @db.Text
+  caseSignificanceId BigInt @map("case_significance_id")
 
-model SnomedDescription{
-  id                            String @id @default(uuid())
-  descriptionId                 BigInt @unique @map("description_id")
-  effectiveTime                 String @map("effective_time") @db.Char(8)
-  active                        Int    @db.SmallInt
-  moduleId                      BigInt @map("module_id")
-  conceptId                     BigInt @map("concept_id")
-  languageCode                  String @map("language_code") @db.VarChar(8)
-  typeId                        BigInt @map("type_id")
-  term                          String @db.Text
-  caseSignificanceId            BigInt @map("case_significance_id")
-
-  concept                       SnomedConcept @relation(fields:[conceptId],references:[conceptId],onDelete:Cascade)
+  concept SnomedConcept @relation(fields: [conceptId], references: [conceptId], onDelete: Cascade)
 
   @@index([conceptId])
-  @@index([typeId,active])
+  @@index([typeId, active])
   @@index([term])
   @@map("snomed_description")
 }
 
-model SnomedICDMapping{
-  id                           String @id @default(uuid())
-  effectiveTime                String @map("effective_time") @db.Char(8)
-  active                       Int    @db.SmallInt
-  moduleId                     BigInt @map("module_id")
-  refsetId                     BigInt @map("refset_id")
-  referenceComponentId         BigInt @map("reference_component_id")
-  mapGroup                     Int    @map("map_group") @db.SmallInt
-  mapPriority                  Int    @map("map_priority") @db.SmallInt
-  mapRule                      String?  @map("map_rule") @db.Text
-  mapAdvice                    String?  @map("map_advice") @db.Text
-  mapTarget                    String?  @map("map_target") @db.VarChar(32)
-  correlationId                BigInt @map("correlation_id")
-  mapCategoryId                BigInt @map("map_category_id")
+model SnomedICDMapping {
+  id                   String  @id @default(uuid())
+  effectiveTime        String  @map("effective_time") @db.Char(8)
+  active               Int     @db.SmallInt
+  moduleId             BigInt  @map("module_id")
+  refsetId             BigInt  @map("refset_id")
+  referenceComponentId BigInt  @map("reference_component_id")
+  mapGroup             Int     @map("map_group") @db.SmallInt
+  mapPriority          Int     @map("map_priority") @db.SmallInt
+  mapRule              String? @map("map_rule") @db.Text
+  mapAdvice            String? @map("map_advice") @db.Text
+  mapTarget            String? @map("map_target") @db.VarChar(32)
+  correlationId        BigInt  @map("correlation_id")
+  mapCategoryId        BigInt  @map("map_category_id")
 
-  concept                       SnomedConcept @relation(fields:[referenceComponentId],references:[conceptId],onDelete:Cascade)
+  concept SnomedConcept @relation(fields: [referenceComponentId], references: [conceptId], onDelete: Cascade)
 
-  @@index([referenceComponentId,active]) 
+  @@index([referenceComponentId, active])
   @@index([mapTarget])
   @@map("snomed_icd_mapping")
 }
@@ -9800,7 +9777,7 @@ enum AbdmConsentStatus {
 model AbdmHiuConsentRequest {
   id               String            @id @default(uuid())
   patientId        String            @map("patient_id")
-  requestedBy      String            @map("requested_by")        // staff user id
+  requestedBy      String            @map("requested_by") // staff user id
   requestId        String            @unique @map("request_id")
   consentRequestId String?           @unique @map("consent_request_id")
   hiuId            String            @map("hiu_id")
@@ -9809,26 +9786,25 @@ model AbdmHiuConsentRequest {
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 
-  patient     Patient @relation(fields: [patientId], references: [id])
-  requestedByUser User @relation(fields: [requestedBy], references: [id])
-  artefacts   AbdmHiuConsentArtefact[]
+  patient         Patient                  @relation(fields: [patientId], references: [id])
+  requestedByUser User                     @relation(fields: [requestedBy], references: [id])
+  artefacts       AbdmHiuConsentArtefact[]
 
   @@map("abdm_hiu_consent_request")
 }
 
-
 model AbdmHiuConsentArtefact {
-  id                String   @id @default(uuid())              // our own PK
-  artefactId        String   @unique @map("artefact_id")       // ABDM's artefact (consent) id
-  consentRequestId  String   @map("consent_request_id")        // FK
-  status            AbdmConsentStatus
-  hiTypes           String[]
-  signature         String?
-  permission        Json?
-  careContexts      Json?
-  hip               Json?
-  raw               Json?
-  createdAt         DateTime @default(now()) @map("created_at")
+  id               String            @id @default(uuid()) // our own PK
+  artefactId       String            @unique @map("artefact_id") // ABDM's artefact (consent) id
+  consentRequestId String            @map("consent_request_id") // FK
+  status           AbdmConsentStatus
+  hiTypes          String[]
+  signature        String?
+  permission       Json?
+  careContexts     Json?
+  hip              Json?
+  raw              Json?
+  createdAt        DateTime          @default(now()) @map("created_at")
 
   consentRequest AbdmHiuConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
   dataRequests   AbdmHiuDataRequest[]
@@ -9836,194 +9812,132 @@ model AbdmHiuConsentArtefact {
   @@map("abdm_hiu_consent_artefact")
 }
 
-
 model AbdmHiuDataRequest {
-  id               String   @id @default(uuid())
-  patientId        String   @map("patient_id")           // derived from the consent (not from client)
-  artefactId       String   @map("artefact_id")          // which consent artefact (FK)
-  requestId        String   @unique @map("request_id")   // your REQUEST-ID for this call
-  transactionId    String?  @unique @map("transaction_id") // from on-request callback
-  privateKey       String   @map("private_key")          // to decrypt (keep secure)
-  nonce            String
-  dataPushUrl      String   @map("data_push_url")
-  status           String   @default("REQUESTED")        // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
-  createdAt        DateTime @default(now()) @map("created_at")
+  id            String   @id @default(uuid())
+  patientId     String   @map("patient_id") // derived from the consent (not from client)
+  artefactId    String   @map("artefact_id") // which consent artefact (FK)
+  requestId     String   @unique @map("request_id") // your REQUEST-ID for this call
+  transactionId String?  @unique @map("transaction_id") // from on-request callback
+  privateKey    String   @map("private_key") // to decrypt (keep secure)
+  nonce         String
+  dataPushUrl   String   @map("data_push_url")
+  status        String   @default("REQUESTED") // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
+  createdAt     DateTime @default(now()) @map("created_at")
 
-  artefact AbdmHiuConsentArtefact @relation(fields: [artefactId], references: [artefactId])
-  patient  Patient @relation(fields: [patientId], references: [id])
+  artefact      AbdmHiuConsentArtefact @relation(fields: [artefactId], references: [artefactId])
+  patient       Patient                @relation(fields: [patientId], references: [id])
   healthRecords AbdmHiuHealthRecord[]
 
   @@map("abdm_hiu_data_request")
 }
 
-
 model AbdmHiuHealthRecord {
-  id            String   @id @default(uuid())
-  transactionId String   @map("transaction_id")        // FK → AbdmHiuDataRequest.transactionId
-  careContextReference String? @map("care_context_reference")
-  encryptedData Json                                    // raw encrypted bundle as received
-  decrypted     Boolean  @default(false)
-  decryptedData Json?    @map("decrypted_data")         // filled once decryption is built
-  receivedAt    DateTime @default(now()) @map("received_at")
+  id                   String   @id @default(uuid())
+  transactionId        String   @map("transaction_id") // FK → AbdmHiuDataRequest.transactionId
+  careContextReference String?  @map("care_context_reference")
+  encryptedData        Json // raw encrypted bundle as received
+  decrypted            Boolean  @default(false)
+  decryptedData        Json?    @map("decrypted_data") // filled once decryption is built
+  receivedAt           DateTime @default(now()) @map("received_at")
 
   dataRequest AbdmHiuDataRequest @relation(fields: [transactionId], references: [transactionId])
 
   @@map("abdm_hiu_health_record")
 }
 
-
 model AbdmHipLinkToken {
-  id           String   @id @default(uuid())
-  abhaAddress  String   @map("abha_address")   // from on-generate-token
-  patientId    String?  @map("patient_id")     // resolve from abhaAddress
-  linkToken    String   @map("link_token")
-  expiry       DateTime?
-  createdAt    DateTime @default(now())
+  id          String    @id @default(uuid())
+  abhaAddress String    @map("abha_address") // from on-generate-token
+  patientId   String?   @map("patient_id") // resolve from abhaAddress
+  requestId   String?   @unique @map("request_id")
+  linkToken   String?   @map("link_token")
+  expiry      DateTime?
 
-  patient Patient? @relation(fields: [patientId], references: [id])
+  createdAt DateTime @default(now())
+
+  patient     Patient?                 @relation(fields: [patientId], references: [id])
   hipLinkings AbdmHipCareContextLink[]
+
   @@map("abdm_hip_link_token")
 }
 
-
 model AbdmHipCareContextLink {
   id           String   @id @default(uuid())
-  requestId    String   @unique @map("request_id")   // match key (you generate)
+  requestId    String   @unique @map("request_id") // match key (you generate)
   abhaAddress  String   @map("abha_address")
   patientId    String?  @map("patient_id")
   hipId        String   @map("hip_id")
-  linkTokenId  String?  @map("link_token_id")         // FK → AbdmLinkToken
-  careContexts Json     @map("care_contexts")         // the patient[] you sent
-  status       String   @default("REQUESTED")         // REQUESTED → linked/failed
+  linkTokenId  String?  @map("link_token_id") // FK → AbdmLinkToken
+  careContexts Json     @map("care_contexts") // the patient[] you sent
+  status       String   @default("REQUESTED") // REQUESTED → linked/failed
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  patient   Patient?       @relation(fields: [patientId], references: [id])
+  patient   Patient?          @relation(fields: [patientId], references: [id])
   linkToken AbdmHipLinkToken? @relation(fields: [linkTokenId], references: [id])
+
   @@map("abdm_hip_care_context_link")
 }
 
-
-
 model AbdmUserCareContextLink {
   id            String   @id @default(uuid())
-  transactionId String   @unique @map("transaction_id")  // ties discover→init→confirm
-  patientId     String?  @map("patient_id")               // matched in your EMR
-  abhaAddress   String?  @map("abha_address")             // patient.id from ABDM
-  careContexts  Json?    @map("care_contexts")            // contexts you offered
-  status        String   @default("DISCOVERED")           // DISCOVERED→INITED→LINKED/FAILED
-  linkRefNumber String?  @map("link_ref_number")          // from init
+  transactionId String   @unique @map("transaction_id") // ties discover→init→confirm
+  patientId     String?  @map("patient_id") // matched in your EMR
+  abhaAddress   String?  @map("abha_address") // patient.id from ABDM
+  careContexts  Json?    @map("care_contexts") // contexts you offered
+  status        String   @default("DISCOVERED") // DISCOVERED→INITED→LINKED/FAILED
+  linkRefNumber String?  @map("link_ref_number") // from init
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   patient Patient? @relation(fields: [patientId], references: [id])
+
   @@map("abdm_user_care_context_link")
 }
 
 model AbdmHipConsent {
-  id             String   @id @default(uuid())
-  consentId      String   @unique @map("consent_id")      // match key for data requests
-  status         String                                   // GRANTED | REVOKED | EXPIRED
-  abhaAddress    String   @map("abha_address")            // patient.id
-  patientId      String?  @map("patient_id")              // resolved from abhaAddress
-  careContexts   Json     @map("care_contexts")           // which records are allowed
-  hiTypes        String[] @map("hi_types")                // Prescription, etc.
-  hiuId          String   @map("hiu_id")                  // who may receive
-  hipId          String   @map("hip_id")
-  accessMode     String?  @map("access_mode")             // VIEW
-  dateFrom       DateTime? @map("date_from")              // permission.dateRange.from
-  dateTo         DateTime? @map("date_to")                // permission.dateRange.to
-  dataEraseAt    DateTime? @map("data_erase_at")          // delete-after
-  frequency      Json?                                    // permission.frequency
-  purpose        Json?                                    // {text, code, refUri}
-  requester      Json?                                    // {name, identifier}
-  consentManagerId String? @map("consent_manager_id")     // consentManager.id
-  signature      String?                                  // for later verification
-  consentCreatedAt DateTime? @map("consent_created_at")   // consentDetail.createdAt
-  raw            Json?                                     // full artefact, audit
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String    @id @default(uuid())
+  consentId        String    @unique @map("consent_id") // match key for data requests
+  status           String // GRANTED | REVOKED | EXPIRED
+  abhaAddress      String    @map("abha_address") // patient.id
+  patientId        String?   @map("patient_id") // resolved from abhaAddress
+  careContexts     Json      @map("care_contexts") // which records are allowed
+  hiTypes          String[]  @map("hi_types") // Prescription, etc.
+  hiuId            String    @map("hiu_id") // who may receive
+  hipId            String    @map("hip_id")
+  accessMode       String?   @map("access_mode") // VIEW
+  dateFrom         DateTime? @map("date_from") // permission.dateRange.from
+  dateTo           DateTime? @map("date_to") // permission.dateRange.to
+  dataEraseAt      DateTime? @map("data_erase_at") // delete-after
+  frequency        Json? // permission.frequency
+  purpose          Json? // {text, code, refUri}
+  requester        Json? // {name, identifier}
+  consentManagerId String?   @map("consent_manager_id") // consentManager.id
+  signature        String? // for later verification
+  consentCreatedAt DateTime? @map("consent_created_at") // consentDetail.createdAt
+  raw              Json? // full artefact, audit
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
-  patient     Patient?             @relation(fields: [patientId], references: [id])
+  patient      Patient?          @relation(fields: [patientId], references: [id])
   dataRequests AbdmHipDataPush[]
+
   @@map("abdm_hip_consent")
 }
 
 model AbdmHipDataPush {
-  id            String   @id @default(uuid())
-  transactionId String   @unique @map("transaction_id")  // match key for push + notify
-  consentId     String   @map("consent_id")              // which consent (FK-ish)
-  dataPushUrl   String   @map("data_push_url")           // where to POST encrypted data
-  keyMaterial   Json     @map("key_material")            // HIU pubkey + nonce + alg/curve
-  dateFrom      DateTime? @map("date_from")              // hiRequest.dateRange.from
-  dateTo        DateTime? @map("date_to")                // hiRequest.dateRange.to
-  status        String   @default("REQUESTED")           // REQUESTED→TRANSFERRED/FAILED
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id            String    @id @default(uuid())
+  transactionId String    @unique @map("transaction_id") // match key for push + notify
+  consentId     String    @map("consent_id") // which consent (FK-ish)
+  dataPushUrl   String    @map("data_push_url") // where to POST encrypted data
+  keyMaterial   Json      @map("key_material") // HIU pubkey + nonce + alg/curve
+  dateFrom      DateTime? @map("date_from") // hiRequest.dateRange.from
+  dateTo        DateTime? @map("date_to") // hiRequest.dateRange.to
+  status        String    @default("REQUESTED") // REQUESTED→TRANSFERRED/FAILED
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   consent AbdmHipConsent? @relation(fields: [consentId], references: [consentId])
+
   @@map("abdm_hip_data_push")
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

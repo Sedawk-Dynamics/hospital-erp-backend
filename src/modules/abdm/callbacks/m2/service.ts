@@ -112,20 +112,16 @@ const logAndAck = (tag: string, body: unknown) => {
 
 export const onGenerateToken = async (data: OnGenerateTokenBody) => {
   const linkToken = data.linkToken;
-  const abhaAddress = data.abhaAddress;
+  const requestId = data.response?.requestId;   // echoes the generate-token REQUEST-ID
 
-  if (linkToken && abhaAddress) {
-    const patient = await prisma.patient.findFirst({ where: { abhaAddress } });
+  // ABDM does not send abhaAddress back — match the pending row by requestId
+  if (linkToken && requestId) {
     const expiry = new Date();
-    expiry.setMonth(expiry.getMonth() + 6);           
+    expiry.setMonth(expiry.getMonth() + 6);
 
-    await prisma.abdmHipLinkToken.create({
-      data: {
-        abhaAddress,
-        patientId: patient?.id ?? null,               
-        linkToken,
-        expiry,
-      },
+    await prisma.abdmHipLinkToken.update({
+      where: { requestId },
+      data: { linkToken, expiry },
     });
   }
   return logAndAck("m2 on-generate-token", data);
