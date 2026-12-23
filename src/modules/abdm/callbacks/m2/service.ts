@@ -155,7 +155,7 @@ export const smsNotify=async(data:ContextOnNotifyBody)=>{
     return logAndAck("m2 patient-sms-notify",data)
 }
 
-export const discover=async(data:DiscoverBody)=>{
+export const discover=async(data:DiscoverBody,requestId:string)=>{
     const transactionId=data.transactionId;
     const abhaAddress=data.patient?.id;
     const patient=await prisma.patient.findFirst({where:{abhaAddress}});
@@ -168,11 +168,13 @@ export const discover=async(data:DiscoverBody)=>{
           transactionId,
           abhaAddress,
           patientId,
+          requestId,
           status:"DISCOVERED"
         },
         update:{
           abhaAddress,
-          patientId
+          patientId,
+          requestId
         }
       })
     }

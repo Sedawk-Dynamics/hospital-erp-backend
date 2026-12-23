@@ -40,7 +40,8 @@ export const smsNotify=async(req:Request,res:Response,next:NextFunction)=>{
 
 export const discover=async(req:Request,res:Response,next:NextFunction)=>{
     try {
-        const result=await service.discover(req.body);
+        const requestId=req.headers['request-id']
+        const result=await service.discover(req.body,requestId as string);
         sendResponse({res,statusCode:200,message:"Discover request acknowledged",data:result});
     } catch (error) {
         next(error)

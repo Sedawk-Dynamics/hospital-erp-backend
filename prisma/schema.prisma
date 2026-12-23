@@ -9885,6 +9885,7 @@ model AbdmUserCareContextLink {
   id            String   @id @default(uuid())
   transactionId String   @unique @map("transaction_id") // ties discover→init→confirm
   patientId     String?  @map("patient_id") // matched in your EMR
+  requestId     String? @map("request_id")
   abhaAddress   String?  @map("abha_address") // patient.id from ABDM
   careContexts  Json?    @map("care_contexts") // contexts you offered
   status        String   @default("DISCOVERED") // DISCOVERED→INITED→LINKED/FAILED
