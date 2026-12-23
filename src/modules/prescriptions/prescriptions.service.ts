@@ -121,21 +121,21 @@ export async function createPrescription(
       status: 'active',
       prescriptionItems: data.items
         ? {
-            createMany: {
-              data: data.items.map((item) => ({
-                drugId: item.drugId,
-                drugName: item.drugName,
-                dosage: item.dosage,
-                frequency: item.frequency,
-                duration: item.duration,
-                route: item.route,
-                instructions: item.instructions,
-                doseQuantity: item.doseQuantity ?? 1,
-                quantity: resolveItemQuantity(item),
-                isPrn: item.isPrn,
-              })),
-            },
-          }
+          createMany: {
+            data: data.items.map((item) => ({
+              drugId: item.drugId,
+              drugName: item.drugName,
+              dosage: item.dosage,
+              frequency: item.frequency,
+              duration: item.duration,
+              route: item.route,
+              instructions: item.instructions,
+              doseQuantity: item.doseQuantity ?? 1,
+              quantity: resolveItemQuantity(item),
+              isPrn: item.isPrn,
+            })),
+          },
+        }
         : undefined,
     },
     include: {
@@ -304,12 +304,12 @@ export async function getPrescriptions(tenantId: string, query: GetPrescriptions
   ];
   const typeById = admissionIds.length
     ? new Map(
-        (
-          await prisma.$queryRaw<{ id: string; admission_type: string | null }[]>`
+      (
+        await prisma.$queryRaw<{ id: string; admission_type: string | null }[]>`
             SELECT id, admission_type FROM admissions WHERE id IN (${Prisma.join(admissionIds)})
           `
-        ).map((r) => [r.id, normalizeAdmissionType(r.admission_type)]),
-      )
+      ).map((r) => [r.id, normalizeAdmissionType(r.admission_type)]),
+    )
     : new Map<string, string>();
 
   const withType = prescriptions.map((p) => {
@@ -411,7 +411,11 @@ export async function getPrescriptionForDocument(tenantId: string, id: string) {
         },
       },
       doctor: {
-        include: {
+        select: {
+          signatureUrl: true,
+          specialization: true,
+          qualifications: true,
+          licenseNumber: true,
           user: { select: { firstName: true, lastName: true, email: true } },
           department: { select: { id: true, name: true } },
         },
@@ -944,11 +948,11 @@ export async function getAdministrationSchedule(
           medicationAdministrations: {
             where: date
               ? {
-                  administeredAt: {
-                    gte: new Date(new Date(date).setUTCHours(0, 0, 0, 0)),
-                    lte: new Date(new Date(date).setUTCHours(23, 59, 59, 999)),
-                  },
-                }
+                administeredAt: {
+                  gte: new Date(new Date(date).setUTCHours(0, 0, 0, 0)),
+                  lte: new Date(new Date(date).setUTCHours(23, 59, 59, 999)),
+                },
+              }
               : undefined,
             orderBy: { administeredAt: 'desc' },
             include: {
@@ -1035,10 +1039,10 @@ export async function checkAllergy(tenantId: string, query: AllergyCheckQuery) {
     matchedAllergies,
     drug: drug
       ? {
-          drugName: drug.drugName,
-          genericName: drug.genericName,
-          contraindications: drug.contraindications,
-        }
+        drugName: drug.drugName,
+        genericName: drug.genericName,
+        contraindications: drug.contraindications,
+      }
       : null,
   };
 }
@@ -1065,19 +1069,19 @@ export async function searchFormulary(tenantId: string, query: FormularySearchQu
   const [namePrefix, genericPrefix, substringFormulary] = await Promise.all([
     q
       ? prisma.drugFormulary.findMany({
-          where: { tenantId, isActive: true, category: { not: 'product' }, drugName: { startsWith: q, mode: 'insensitive' } },
-          select: formularySelect,
-          take: 100,
-          orderBy: { drugName: 'asc' },
-        })
+        where: { tenantId, isActive: true, category: { not: 'product' }, drugName: { startsWith: q, mode: 'insensitive' } },
+        select: formularySelect,
+        take: 100,
+        orderBy: { drugName: 'asc' },
+      })
       : emptyFormulary,
     q
       ? prisma.drugFormulary.findMany({
-          where: { tenantId, isActive: true, category: { not: 'product' }, genericName: { startsWith: q, mode: 'insensitive' } },
-          select: formularySelect,
-          take: 100,
-          orderBy: { drugName: 'asc' },
-        })
+        where: { tenantId, isActive: true, category: { not: 'product' }, genericName: { startsWith: q, mode: 'insensitive' } },
+        select: formularySelect,
+        take: 100,
+        orderBy: { drugName: 'asc' },
+      })
       : emptyFormulary,
     prisma.drugFormulary.findMany({
       where: {
@@ -1180,11 +1184,11 @@ export async function searchFormulary(tenantId: string, query: FormularySearchQu
     source: 'inventory' as const,
     availableStock: i.currentStock ?? 0,
   }))
-  // Same rule as the formulary tier — what's on the shelf comes first.
-  .sort((a, b) => {
-    const byStock = Number(a.availableStock <= 0) - Number(b.availableStock <= 0);
-    return byStock !== 0 ? byStock : a.drugName.localeCompare(b.drugName);
-  });
+    // Same rule as the formulary tier — what's on the shelf comes first.
+    .sort((a, b) => {
+      const byStock = Number(a.availableStock <= 0) - Number(b.availableStock <= 0);
+      return byStock !== 0 ? byStock : a.drugName.localeCompare(b.drugName);
+    });
 
   // 3. Fill the remaining slots with platform-catalog matches the hospital has
   //    NOT yet imported, so a doctor can still pick (and later stock) a drug
@@ -1224,7 +1228,7 @@ export async function searchFormulary(tenantId: string, query: FormularySearchQu
       manufacturer: true,
       mrp: true,
     } as const;
-    
+
     const baseWhere = {
       isPublished: true,
       isDiscontinued: false,
@@ -1470,8 +1474,8 @@ export async function checkInteractions(
     // Quick summary — highest severity seen across all pairs
     highestSeverity: pairs.length
       ? (['contraindicated', 'major', 'moderate', 'minor'] as InteractionSeverity[]).find((s) =>
-          pairs.some((p) => p.severity === s),
-        ) ?? null
+        pairs.some((p) => p.severity === s),
+      ) ?? null
       : null,
   };
 }

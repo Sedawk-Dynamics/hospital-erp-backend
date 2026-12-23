@@ -648,6 +648,25 @@ export const buildCatalogDataFromLoinc=(
 ): Prisma.LabTestCatalogUncheckedCreateInput => {
   const testName =
     loinc.displayName ?? loinc.longCommonName ?? loinc.consumerName ?? loinc.loincNum;
+
+  // Pull LOINC's own name/synonym fields so the cloned catalog row is
+  // searchable by them. relatedNames2 is a ';'-separated synonym list; the
+  // rest are single names. These feed both `tags` (has-match) and, via
+  // buildSearchTokens, the `searchTokens` blob (contains-match).
+  const loincTags = Array.from(
+    new Set(
+      [
+        loinc.shortName,
+        loinc.consumerName,
+        loinc.component,
+        loinc.longCommonName,
+        ...(loinc.relatedNames2 ? loinc.relatedNames2.split(';') : []),
+      ]
+        .map((s) => s?.trim().toLowerCase())
+        .filter((s): s is string => !!s),
+    ),
+  );
+
   return {
     tenantId,
     templateId: null,              // not a template clone
@@ -665,10 +684,12 @@ export const buildCatalogDataFromLoinc=(
     instructions: null,
     parameters: [],                // admin fills later
     interpretation: null,
+    tags: loincTags,
     searchTokens: buildSearchTokens({
       name: testName,
       code: loinc.loincNum,
       sampleType: loinc.system ?? undefined,
+      tags: loincTags,
     }),
     isCustom: false,
     isActive: true,

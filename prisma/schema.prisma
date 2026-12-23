@@ -1748,49 +1748,6 @@ model IcdCode {
   @@map("icd_codes")
 }
 
-model SnomedDescription {
-  id                 String   @id @default(uuid())
-  descriptionId      String   @unique @map("description_id") @db.VarChar(32)
-  conceptId          String   @map("concept_id") @db.VarChar(32)
-  term               String   @db.VarChar(500)
-  typeId             String?  @map("type_id") @db.VarChar(32)
-  languageCode       String?  @map("language_code") @db.VarChar(10)
-  caseSignificanceId String?  @map("case_significance_id") @db.VarChar(32)
-  moduleId           String?  @map("module_id") @db.VarChar(32)
-  effectiveTime      String?  @map("effective_time") @db.VarChar(20)
-  active             Boolean  @default(true)
-  searchTokens       String?  @map("search_tokens")
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
-
-  @@index([conceptId])
-  @@index([active])
-  @@map("snomed_descriptions")
-}
-
-model SnomedIcdMap {
-  id                    String   @id @default(uuid())
-  refsetMemberId        String?  @unique @map("refset_member_id") @db.VarChar(64)
-  refsetId              String?  @map("refset_id") @db.VarChar(32)
-  referencedComponentId String   @map("referenced_component_id") @db.VarChar(32)
-  mapGroup              Int      @default(1) @map("map_group")
-  mapPriority           Int      @default(1) @map("map_priority")
-  mapRule               String?  @map("map_rule")
-  mapAdvice             String?  @map("map_advice")
-  mapTarget             String?  @map("map_target") @db.VarChar(20)
-  correlationId         String?  @map("correlation_id") @db.VarChar(32)
-  mapCategoryId         String?  @map("map_category_id") @db.VarChar(32)
-  moduleId              String?  @map("module_id") @db.VarChar(32)
-  effectiveTime         String?  @map("effective_time") @db.VarChar(20)
-  active                Boolean  @default(true)
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at")
-
-  @@index([referencedComponentId])
-  @@index([mapTarget])
-  @@index([active])
-  @@map("snomed_icd_maps")
-}
 
 // ============================================================
 // 2. AUTH / USERS
@@ -1821,6 +1778,7 @@ model User {
 
   tenant                         Tenant                       @relation(fields: [tenantId], references: [id])
   patients                       Patient[]
+  abdmHiuConsentRequests            AbdmHiuConsentRequest[]
   doctorProfile                  DoctorProfile?
   staffProfile                   StaffProfile?
   userRoles                      UserRole[]                   @relation("UserRoleUser")
@@ -2401,6 +2359,12 @@ model Patient {
   otAnaesthesiaChecks       OtAnaesthesiaCheck[]
   privacySettings           PatientPrivacySetting?
   abhaSyncLogs              AbhaSyncLog[]
+  abdmHiuConsentRequests       AbdmHiuConsentRequest[]
+  abdmHiuDataRequests          AbdmHiuDataRequest[]
+  abdmHipLinkTokens         AbdmHipLinkToken[]
+  abdmHipCareContextLinks   AbdmHipCareContextLink[]
+  AbdmUserCareContextLink          AbdmUserCareContextLink[]
+  AbdmHipConsent   AbdmHipConsent[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -2889,6 +2853,9 @@ model DoctorProfile {
   specialty        DoctorSpecialty? @map("specialty")
   qualifications   String?
   licenseNumber    String?  @map("license_number") @db.VarChar(100)
+  issuingCouncil   String?  @map("issuing_council") @db.VarChar(255)
+  licenseExpiry    DateTime? @map("license_expiry") @db.Date
+  signatureUrl     String?  @map("signature_url")
   experienceYears  Int?     @map("experience_years")
   consultationFee  Decimal? @map("consultation_fee") @db.Decimal(10, 2)
   // Days after a paid consultation with THIS doctor during which a return
@@ -9976,6 +9943,8 @@ model LoincMaster {
   displayName               String?  @map("DisplayName")
   createdAt                 DateTime @default(now()) @map("created_at")
   updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at")
+  searchVector              Unsupported("tsvector")? @map("search_vector")
+
 
   // Tenant catalog rows cloned from this LOINC entry (via loincCode → loincNum).
   catalogRows               LabTestCatalog[]
@@ -9988,6 +9957,289 @@ model LoincMaster {
   @@index([classType])
   @@map("loinc_master")
 }
+
+model SnomedConcept{
+  id                          String @id @default(uuid()) 
+  conceptId                    BigInt @unique @map("concept_id")
+  effectiveTime               String @map("effective_time") @db.Char(8)
+  active                      Int    @db.SmallInt
+  moduleId                    BigInt @map("module_id") 
+  definitionStatusId          BigInt @map("definition_status_id")
+
+  descriptions                SnomedDescription[]
+  icdMappings                 SnomedICDMapping[]
+
+  @@index([active])
+  @@map("snomed_concept")
+}
+
+
+model SnomedDescription{
+  id                            String @id @default(uuid())
+  descriptionId                 BigInt @unique @map("description_id")
+  effectiveTime                 String @map("effective_time") @db.Char(8)
+  active                        Int    @db.SmallInt
+  moduleId                      BigInt @map("module_id")
+  conceptId                     BigInt @map("concept_id")
+  languageCode                  String @map("language_code") @db.VarChar(8)
+  typeId                        BigInt @map("type_id")
+  term                          String @db.Text
+  caseSignificanceId            BigInt @map("case_significance_id")
+
+  concept                       SnomedConcept @relation(fields:[conceptId],references:[conceptId],onDelete:Cascade)
+
+  @@index([conceptId])
+  @@index([typeId,active])
+  @@index([term])
+  @@map("snomed_description")
+}
+
+model SnomedICDMapping{
+  id                           String @id @default(uuid())
+  effectiveTime                String @map("effective_time") @db.Char(8)
+  active                       Int    @db.SmallInt
+  moduleId                     BigInt @map("module_id")
+  refsetId                     BigInt @map("refset_id")
+  referenceComponentId         BigInt @map("reference_component_id")
+  mapGroup                     Int    @map("map_group") @db.SmallInt
+  mapPriority                  Int    @map("map_priority") @db.SmallInt
+  mapRule                      String?  @map("map_rule") @db.Text
+  mapAdvice                    String?  @map("map_advice") @db.Text
+  mapTarget                    String?  @map("map_target") @db.VarChar(32)
+  correlationId                BigInt @map("correlation_id")
+  mapCategoryId                BigInt @map("map_category_id")
+
+  concept                       SnomedConcept @relation(fields:[referenceComponentId],references:[conceptId],onDelete:Cascade)
+
+  @@index([referenceComponentId,active]) 
+  @@index([mapTarget])
+  @@map("snomed_icd_mapping")
+}
+
+enum AbdmConsentStatus {
+  REQUESTED
+  GRANTED
+  DENIED
+  EXPIRED
+  REVOKED
+}
+
+model AbdmHiuConsentRequest {
+  id               String            @id @default(uuid())
+  patientId        String            @map("patient_id")
+  requestedBy      String            @map("requested_by")        // staff user id
+  requestId        String            @unique @map("request_id")
+  consentRequestId String?           @unique @map("consent_request_id")
+  hiuId            String            @map("hiu_id")
+  status           AbdmConsentStatus @default(REQUESTED)
+  artefactIds      String[]          @map("artefact_ids")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  patient     Patient @relation(fields: [patientId], references: [id])
+  requestedByUser User @relation(fields: [requestedBy], references: [id])
+  artefacts   AbdmHiuConsentArtefact[]
+
+  @@map("abdm_hiu_consent_request")
+}
+
+
+model AbdmHiuConsentArtefact {
+  id                String   @id @default(uuid())              // our own PK
+  artefactId        String   @unique @map("artefact_id")       // ABDM's artefact (consent) id
+  consentRequestId  String   @map("consent_request_id")        // FK
+  status            AbdmConsentStatus
+  hiTypes           String[]
+  signature         String?
+  permission        Json?
+  careContexts      Json?
+  hip               Json?
+  raw               Json?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  consentRequest AbdmHiuConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
+  dataRequests   AbdmHiuDataRequest[]
+
+  @@map("abdm_hiu_consent_artefact")
+}
+
+
+model AbdmHiuDataRequest {
+  id               String   @id @default(uuid())
+  patientId        String   @map("patient_id")           // derived from the consent (not from client)
+  artefactId       String   @map("artefact_id")          // which consent artefact (FK)
+  requestId        String   @unique @map("request_id")   // your REQUEST-ID for this call
+  transactionId    String?  @unique @map("transaction_id") // from on-request callback
+  privateKey       String   @map("private_key")          // to decrypt (keep secure)
+  nonce            String
+  dataPushUrl      String   @map("data_push_url")
+  status           String   @default("REQUESTED")        // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  artefact AbdmHiuConsentArtefact @relation(fields: [artefactId], references: [artefactId])
+  patient  Patient @relation(fields: [patientId], references: [id])
+  healthRecords AbdmHiuHealthRecord[]
+
+  @@map("abdm_hiu_data_request")
+}
+
+
+model AbdmHiuHealthRecord {
+  id            String   @id @default(uuid())
+  transactionId String   @map("transaction_id")        // FK → AbdmHiuDataRequest.transactionId
+  careContextReference String? @map("care_context_reference")
+  encryptedData Json                                    // raw encrypted bundle as received
+  decrypted     Boolean  @default(false)
+  decryptedData Json?    @map("decrypted_data")         // filled once decryption is built
+  receivedAt    DateTime @default(now()) @map("received_at")
+
+  dataRequest AbdmHiuDataRequest @relation(fields: [transactionId], references: [transactionId])
+
+  @@map("abdm_hiu_health_record")
+}
+
+
+model AbdmHipLinkToken {
+  id           String   @id @default(uuid())
+  abhaAddress  String   @map("abha_address")   // from on-generate-token
+  patientId    String?  @map("patient_id")     // resolve from abhaAddress
+  linkToken    String   @map("link_token")
+  expiry       DateTime?
+  createdAt    DateTime @default(now())
+
+  patient Patient? @relation(fields: [patientId], references: [id])
+  hipLinkings AbdmHipCareContextLink[]
+  @@map("abdm_hip_link_token")
+}
+
+
+model AbdmHipCareContextLink {
+  id           String   @id @default(uuid())
+  requestId    String   @unique @map("request_id")   // match key (you generate)
+  abhaAddress  String   @map("abha_address")
+  patientId    String?  @map("patient_id")
+  hipId        String   @map("hip_id")
+  linkTokenId  String?  @map("link_token_id")         // FK → AbdmLinkToken
+  careContexts Json     @map("care_contexts")         // the patient[] you sent
+  status       String   @default("REQUESTED")         // REQUESTED → linked/failed
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  patient   Patient?       @relation(fields: [patientId], references: [id])
+  linkToken AbdmHipLinkToken? @relation(fields: [linkTokenId], references: [id])
+  @@map("abdm_hip_care_context_link")
+}
+
+
+
+model AbdmUserCareContextLink {
+  id            String   @id @default(uuid())
+  transactionId String   @unique @map("transaction_id")  // ties discover→init→confirm
+  patientId     String?  @map("patient_id")               // matched in your EMR
+  abhaAddress   String?  @map("abha_address")             // patient.id from ABDM
+  careContexts  Json?    @map("care_contexts")            // contexts you offered
+  status        String   @default("DISCOVERED")           // DISCOVERED→INITED→LINKED/FAILED
+  linkRefNumber String?  @map("link_ref_number")          // from init
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  patient Patient? @relation(fields: [patientId], references: [id])
+  @@map("abdm_user_care_context_link")
+}
+
+model AbdmHipConsent {
+  id             String   @id @default(uuid())
+  consentId      String   @unique @map("consent_id")      // match key for data requests
+  status         String                                   // GRANTED | REVOKED | EXPIRED
+  abhaAddress    String   @map("abha_address")            // patient.id
+  patientId      String?  @map("patient_id")              // resolved from abhaAddress
+  careContexts   Json     @map("care_contexts")           // which records are allowed
+  hiTypes        String[] @map("hi_types")                // Prescription, etc.
+  hiuId          String   @map("hiu_id")                  // who may receive
+  hipId          String   @map("hip_id")
+  accessMode     String?  @map("access_mode")             // VIEW
+  dateFrom       DateTime? @map("date_from")              // permission.dateRange.from
+  dateTo         DateTime? @map("date_to")                // permission.dateRange.to
+  dataEraseAt    DateTime? @map("data_erase_at")          // delete-after
+  frequency      Json?                                    // permission.frequency
+  purpose        Json?                                    // {text, code, refUri}
+  requester      Json?                                    // {name, identifier}
+  consentManagerId String? @map("consent_manager_id")     // consentManager.id
+  signature      String?                                  // for later verification
+  consentCreatedAt DateTime? @map("consent_created_at")   // consentDetail.createdAt
+  raw            Json?                                     // full artefact, audit
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  patient     Patient?             @relation(fields: [patientId], references: [id])
+  dataRequests AbdmHipDataPush[]
+  @@map("abdm_hip_consent")
+}
+
+model AbdmHipDataPush {
+  id            String   @id @default(uuid())
+  transactionId String   @unique @map("transaction_id")  // match key for push + notify
+  consentId     String   @map("consent_id")              // which consent (FK-ish)
+  dataPushUrl   String   @map("data_push_url")           // where to POST encrypted data
+  keyMaterial   Json     @map("key_material")            // HIU pubkey + nonce + alg/curve
+  dateFrom      DateTime? @map("date_from")              // hiRequest.dateRange.from
+  dateTo        DateTime? @map("date_to")                // hiRequest.dateRange.to
+  status        String   @default("REQUESTED")           // REQUESTED→TRANSFERRED/FAILED
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  consent AbdmHipConsent? @relation(fields: [consentId], references: [consentId])
+  @@map("abdm_hip_data_push")
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

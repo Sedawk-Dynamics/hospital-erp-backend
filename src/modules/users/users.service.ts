@@ -139,6 +139,9 @@ export const usersService = {
             qualifications: dp.qualifications,
             licenseNumber: dp.licenseNumber,
             experienceYears: dp.experienceYears,
+            issuingCouncil: dp.issuingCouncil,
+            licenseExpiry: dp.licenseExpiry,
+            signatureUrl: dp.signatureUrl,
           },
         });
       }
@@ -263,6 +266,9 @@ export const usersService = {
               qualifications: true,
               licenseNumber: true,
               experienceYears: true,
+              issuingCouncil: true,
+              licenseExpiry: true,
+              signatureUrl: true,
             },
           },
         },
@@ -526,6 +532,9 @@ export const usersService = {
             ...(dp.qualifications !== undefined && { qualifications: dp.qualifications }),
             ...(dp.licenseNumber !== undefined && { licenseNumber: dp.licenseNumber }),
             ...(dp.experienceYears !== undefined && { experienceYears: dp.experienceYears }),
+            ...(dp.issuingCouncil !== undefined && { issuingCouncil: dp.issuingCouncil }),
+            ...(dp.licenseExpiry !== undefined && { licenseExpiry: dp.licenseExpiry }),
+            ...(dp.signatureUrl !== undefined && { signatureUrl: dp.signatureUrl }),
           },
         });
       } else {
@@ -542,6 +551,9 @@ export const usersService = {
             qualifications: dp.qualifications,
             licenseNumber: dp.licenseNumber,
             experienceYears: dp.experienceYears,
+            issuingCouncil: dp.issuingCouncil,
+            licenseExpiry: dp.licenseExpiry,
+            signatureUrl: dp.signatureUrl,
           },
         });
       }

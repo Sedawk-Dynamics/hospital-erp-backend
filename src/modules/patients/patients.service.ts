@@ -543,7 +543,8 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
 
   // Identity numbers in the one form they are stored and compared in.
   const abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : undefined;
-  const idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : undefined;
+  const idNumberIn = data.nationalId?.trim() ? data.nationalId : data.idProofNumber;
+  const idProofNumber = idNumberIn?.trim() ? normaliseIdNumber(idNumberIn) : undefined;
   const idProofType = idProofNumber ? data.idProofType : undefined;
 
   // Everything that can refuse the registration runs before anything is
@@ -774,6 +775,36 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
 
     return row;
   });
+
+  // Record consents captured at registration — one row per ticked consent.
+  const consentRows: {
+    patientId: string;
+    consentType: 'treatment' | 'data_sharing';
+    title: string;
+    status: 'given';
+    givenAt: Date;
+  }[] = [];
+  if (data.consentTreatment) {
+    consentRows.push({
+      patientId: patient.id,
+      consentType: 'treatment',
+      title: 'Consent to Treatment',
+      status: 'given',
+      givenAt: new Date(),
+    });
+  }
+  if (data.consentDataSharing) {
+    consentRows.push({
+      patientId: patient.id,
+      consentType: 'data_sharing',
+      title: 'Consent to Data Sharing / ABHA',
+      status: 'given',
+      givenAt: new Date(),
+    });
+  }
+  if (consentRows.length > 0) {
+    await prisma.patientConsent.createMany({ data: consentRows as any });
+  }
 
   logger.info(
     { tenantId, patientId: patient.id, mrn, userId: data.userId, relationship },
@@ -1125,7 +1156,9 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   if (data.referredBy !== undefined) updateData.referredBy = data.referredBy;
   if (data.notes !== undefined) updateData.notes = data.notes;
   if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : null;
-  if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : null;
+  // The ID number arrives as nationalId (this app) or idProofNumber (other callers).
+  const idNumberIn = data.idProofNumber !== undefined ? data.idProofNumber : data.nationalId;
+  if (idNumberIn !== undefined) updateData.idProofNumber = idNumberIn?.trim() ? normaliseIdNumber(idNumberIn) : null;
   if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
 
@@ -1307,9 +1340,8 @@ export async function globalLookup(params: { phone?: string; abha?: string }) {
   // would quietly replace the identity of the person actually being registered.
   const personOf = (r: (typeof rows)[number]) => {
     if (r.abhaNumber) return `a:${r.abhaNumber}`;
-    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${
-      r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
-    }`;
+    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
+      }`;
     const anchor = r.userId ? `u:${r.userId}` : r.phone ? `p:${phoneLast10(r.phone)}` : `id:${r.id}`;
     return `${anchor}|${who}`;
   };
@@ -1471,9 +1503,8 @@ export async function globalPatientSearch(tenantId: string, rawSearch: string) {
   // to share a name stay apart.
   const personKey = (r: (typeof rows)[number]) => {
     if (r.abhaNumber) return `a:${r.abhaNumber}`;
-    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${
-      r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
-    }`;
+    const who = `${(r.firstName ?? '').trim().toLowerCase()}|${(r.lastName ?? '').trim().toLowerCase()}|${r.dateOfBirth ? r.dateOfBirth.toISOString().slice(0, 10) : ''
+      }`;
     const anchor = r.userId ? `u:${r.userId}` : r.phone ? `p:${phoneLast10(r.phone)}` : `id:${r.id}`;
     return `${anchor}|${who}`;
   };

@@ -29,6 +29,9 @@ export const doctorProfileSchema = z.object({
   qualifications: z.string().max(1000).optional(),
   licenseNumber: z.string().max(100).optional(),
   experienceYears: z.number().int().min(0).max(80).optional(),
+  issuingCouncil: z.string().max(255).optional(),
+  licenseExpiry: z.coerce.date().optional(),
+  signatureUrl: z.string().max(500).optional(),
 });
 
 export const createUserSchema = z.object({

@@ -135,6 +135,7 @@ const dischargeSummaryInclude = {
       id: true,
       user: { select: { firstName: true, lastName: true } },
       specialization: true,
+      signatureUrl: true,
     },
   },
   signer: {
@@ -1225,6 +1226,7 @@ export async function buildDischargeDocument(
         signedAt: summary.signedAt ? summary.signedAt.toISOString() : null,
       }),
       generatedAt: new Date().toISOString(),
+      signatureUrl: summary.doctor?.signatureUrl ?? null,
     },
     patient: {
       name: patient ? `${patient.firstName} ${patient.lastName ?? ''}`.trim() : 'Unknown',

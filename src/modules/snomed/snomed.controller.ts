@@ -14,8 +14,8 @@ export async function searchSnomed(req: Request, res: Response, next: NextFuncti
 
 export async function snomedSelect(req: Request, res: Response, next: NextFunction) {
   try {
-    const snomedCode = req.params.conceptId as string;
-    const results = await selectedSnomed(snomedCode);
+    const conceptId = BigInt(String(req.params.conceptId));
+    const results = await selectedSnomed(conceptId);
     sendResponse({ res, message: 'SNOMED mapping retrieved', data: results });
   } catch (error) {
     next(error);
