@@ -238,12 +238,25 @@ export const linkConfirm=async(data:LinkConfirmBody,requestId:string)=>{
     const otp=String(token)==="123456";
     if(otp){
       const row=await prisma.abdmUserCareContextLink.findFirst({where:{linkRefNumber:linkReferenceNumber}});
-      if(row?.transactionId && row.careContexts){
-        await patientLinkCarecontextOnconfirm({
-          transactionId:row.transactionId,
-          patient:row.careContexts as patientLinkCarecontextOnconfirmType["patient"],
-          requestId,
-        });
+      if(row?.transactionId && row.patientId){
+        // rebuild from our builder (always has `display`), filtered to the chosen references
+        const chosenRefs=new Set<string>();
+        for(const p of ((row.careContexts ?? []) as any[])){
+          for(const c of (p?.careContexts ?? [])) if(c?.referenceNumber) chosenRefs.add(c.referenceNumber);
+        }
+        const built=await buildPatientCareContexts(row.patientId);
+        const patient=(chosenRefs.size
+          ? built.map(p=>({...p,careContexts:p.careContexts.filter(c=>chosenRefs.has(c.referenceNumber))}))
+                 .filter(p=>p.careContexts.length)
+                 .map(p=>({...p,count:p.careContexts.length}))
+          : built);
+        if(patient.length){
+          await patientLinkCarecontextOnconfirm({
+            transactionId:row.transactionId,
+            patient:patient as patientLinkCarecontextOnconfirmType["patient"],
+            requestId,
+          });
+        }
       }
     }
   }
