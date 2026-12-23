@@ -4,7 +4,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 import { patientCarecontext } from "../../m2/service";
 import { buildPatientCareContexts } from "../../m2/util/careContextBuilder";
-
+import { patientLinkCarecontext } from "../../m2/service";
+import { randomUUID } from "crypto";
 
 type OnGenerateTokenBody = {
   abhaAddress?: string;
@@ -202,7 +203,7 @@ export const discover=async(data:DiscoverBody,requestId:string,hipId:string)=>{
     return logAndAck("m2 care-context-discover",data)
 }
 
-export const linkInit=async(data:LinkInitBody)=>{
+export const linkInit=async(data:LinkInitBody,requestId:string)=>{
     const transactionId=data.transactionId;
     const status=data.error ? "FAILED" : "INITED";
     if(transactionId){
@@ -210,9 +211,17 @@ export const linkInit=async(data:LinkInitBody)=>{
         where:{transactionId},
         data:{
           status,
+          requestId,
           abhaAddress:data.abhaAddress,        // same as discover; safe overwrite
           careContexts:data.patient,           // chosen subset to link
         }
+      })
+    }
+    const linkReferenceNumber=randomUUID();
+
+    if(transactionId && requestId){
+      await patientLinkCarecontext({transactionId,requestId,linkReferenceNumber,
+        authType:"MEDIATED", communicationMedium:"MOBILE", communicationHint:"OTP sent to registered mobile", communicationExpiry: new Date(Date.now() + 5 * 60 * 1000).toISOString() 
       })
     }
     return logAndAck("m2 link-care-context-init",data)
