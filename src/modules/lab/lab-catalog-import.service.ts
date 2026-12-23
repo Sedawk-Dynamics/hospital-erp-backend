@@ -8,7 +8,7 @@
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/appError';
 import { writeAudit } from '../../shared/audit';
-import { normaliseTestName, isPlaceholderText } from './lab-catalog-quality';
+import { normaliseTestName, isPlaceholderText, findDuplicatePairs } from './lab-catalog-quality';
 import { describeConflict, newPriceConflicts, type PriceConflict } from './lab-price-guard';
 import { formatRange, normaliseUnit, paramRange, rangeNameKey, rangeProblem, rawParams, type RawParam } from './lab-range';
 import { createTest, updateTest } from './lab.service';
@@ -49,7 +49,7 @@ export interface ImportPlan {
   warnings: string[];
 }
 
-const EDITORS = new Set(['admin', 'super_admin']);
+const EDITORS = new Set(['admin', 'hospital_manager', 'super_admin']);
 
 const text = (v: unknown): string | null => {
   if (v === null || v === undefined) return null;
@@ -294,6 +294,23 @@ async function buildPlans(tenantId: string, rows: ImportRow[]): Promise<Built[]>
       if (existing && was !== price) changes.push(`Price: ${was ?? 'blank'} to ${price}`);
     } else if (!existing) {
       warnings.push('No price: an unpriced test is not billed');
+    }
+    // ADMIN-369: a new test that measures the same things as one already in the
+    // catalogue (Thyroid Profile vs T3 T4 TSH) is flagged like the review does —
+    // by what it measures and its sample, not only its name.
+    if (!existing && testName) {
+      const candidate = {
+        id: '__import__', testName, parameters, isActive: true,
+        sampleType: (fields as Record<string, string | undefined>).sampleType ?? null,
+        specimen: (fields as Record<string, string | undefined>).specimen ?? null,
+      };
+      for (const pair of findDuplicatePairs([candidate, ...catalogue.filter((t) => t.isActive)])) {
+        const i = pair.testIds.indexOf('__import__');
+        if (i < 0) continue;
+        warnings.push(
+          `Looks like ${pair.testNames[1 - i]}, already in the catalogue (${pair.reasons.join('; ')}). Use its code to update it, unless this is a different test.`,
+        );
+      }
     }
     if (typeof tat === 'number') {
       payload.turnaroundHours = tat;

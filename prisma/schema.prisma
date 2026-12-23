@@ -1435,6 +1435,9 @@ model Tenant {
   wards                      Ward[]
   beds                       Bed[]
   operatingTheaters          OperatingTheater[]
+  otRoomBlocks               OtRoomBlock[]
+  otConsents                 OtConsent[]
+  otAnaesthesiaChecks        OtAnaesthesiaCheck[]
   hospitalResources          HospitalResource[]
   patients                   Patient[]
   abhaSyncLogs               AbhaSyncLog[]
@@ -1924,6 +1927,8 @@ model User {
   hospitalFormsCreated           HospitalForm[]               @relation("HospitalFormCreator")
   hospitalFormsArchived          HospitalForm[]               @relation("HospitalFormArchiver")
   formSubmissions                HospitalFormSubmission[]     @relation("FormSubmitter")
+  otConsentsRecorded             OtConsent[]                  @relation("OtConsentRecorder")
+  otAnaesthesiaChecks            OtAnaesthesiaCheck[]
   labTestTemplatesCreated        LabTestTemplate[]            @relation("LabTestTemplateCreator")
   gstRateChanges                 GstRateChange[]
   gstPeriodsFiled                GstFiledPeriod[]             @relation("GstPeriodFiler")
@@ -2197,12 +2202,40 @@ model OperatingTheater {
   location      String?  @db.VarChar(255)
   status        OtStatus @default(available)
   equipmentList Json?    @map("equipment_list")
+  /// Seven entries of { day: 0-6 (Sunday first), open, start, end } in "HH:mm".
+  /// Null = no working hours set, so the room can be booked at any time.
+  weeklyHours   Json?    @map("weekly_hours")
   createdAt     DateTime @default(now()) @map("created_at")
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id])
   otRequests OtRequest[]
+  blocks     OtRoomBlock[]
 
   @@map("operating_theaters")
+}
+
+/// Time an OT room cannot be booked (cleaning, repair, holiday). Applies to
+/// every day from startDate to endDate; null times block the whole day.
+/// Removed blocks are kept (removedAt) rather than deleted.
+model OtRoomBlock {
+  id          String    @id @default(uuid())
+  tenantId    String    @map("tenant_id")
+  otId        String    @map("ot_id")
+  startDate   DateTime  @map("start_date") @db.Date
+  endDate     DateTime  @map("end_date") @db.Date
+  startTime   String?   @map("start_time") @db.VarChar(5)
+  endTime     String?   @map("end_time") @db.VarChar(5)
+  reason      String    @db.VarChar(255)
+  createdById String    @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  removedAt   DateTime? @map("removed_at")
+  removedById String?   @map("removed_by_id")
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id])
+  ot     OperatingTheater @relation(fields: [otId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, otId, startDate, endDate])
+  @@map("ot_room_blocks")
 }
 
 /// Per-tenant OT scheduling preferences (one row per hospital).
@@ -2300,6 +2333,12 @@ model Patient {
   deceasedRecordedBy String?             @map("deceased_recorded_by")
   deceasedNote       String?             @map("deceased_note")
   isActive           Boolean             @default(true) @map("is_active")
+  /// Gap 031: set when this record was merged into another (the kept record).
+  /// A merged record is deactivated, never deleted, and keeps its own MRN, so
+  /// that old MRN still finds the patient through this link. Who merged them
+  /// and why is in the audit log.
+  mergedIntoId       String?             @map("merged_into_id")
+  mergedAt           DateTime?           @map("merged_at")
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @default(now()) @updatedAt @map("updated_at")
 
@@ -2314,6 +2353,8 @@ model Patient {
   currentMedications        PatientCurrentMedication[]
   documents                 PatientDocument[]
   consents                  PatientConsent[]
+  otConsents                OtConsent[]
+  otAnaesthesiaChecks       OtAnaesthesiaCheck[]
   privacySettings           PatientPrivacySetting?
   abhaSyncLogs              AbhaSyncLog[]
   abdmHiuConsentRequests    AbdmHiuConsentRequest[]
@@ -2385,6 +2426,7 @@ model Patient {
   mccdCertificates          MccdCertificate[]
 
   @@unique([tenantId, mrn])
+  @@index([mergedIntoId])
   @@map("patients")
 }
 
@@ -4245,6 +4287,29 @@ model LabTestCatalog {
   @@index([tenantId, isActive])
   @@index([loincMasterId])
   @@map("lab_test_catalog")
+}
+
+// ADMIN-369. An admin's recorded answer to a catalogue review flag, so it stops
+// nagging: two flagged tests marked as genuinely different, or an odd-looking
+// reference range kept on purpose. A range answer only counts while the range
+// still has the fingerprint it was given for.
+model LabCatalogReviewAck {
+  id               String   @id @default(uuid())
+  tenantId         String   @map("tenant_id")
+  // duplicate_distinct | range_review
+  kind             String   @db.VarChar(30)
+  // duplicate_distinct: the two test ids, sorted, joined by "|".
+  // range_review: "<testId>|<parameterKey>".
+  subjectKey       String   @map("subject_key") @db.VarChar(200)
+  fingerprint      String?  @db.VarChar(64)
+  testIds          String[] @default([]) @map("test_ids")
+  reason           String
+  acknowledgedById String?  @map("acknowledged_by_id")
+  acknowledgedAt   DateTime @default(now()) @map("acknowledged_at")
+
+  @@unique([tenantId, kind, subjectKey])
+  @@index([tenantId, kind])
+  @@map("lab_catalog_review_acks")
 }
 
 // Gap 369: a proposed reference range for one parameter of one test. Nothing
@@ -8949,6 +9014,10 @@ model OtRequest {
   doctorRespondedAt     DateTime? @map("doctor_responded_at")
   rescheduleCount       Int       @default(0) @map("reschedule_count")
 
+  /// Who started and completed the surgery, and the reasons given when an
+  /// emergency went ahead without consent or clearance (SurgeryRecord).
+  surgeryRecord Json? @map("surgery_record")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
@@ -8961,10 +9030,79 @@ model OtRequest {
   serviceTariff ServiceTariff?    @relation(fields: [serviceTariffId], references: [id])
   ot            OperatingTheater? @relation(fields: [otId], references: [id])
 
+  consents          OtConsent[]
+  anaesthesiaChecks OtAnaesthesiaCheck[]
+
   @@index([surgeonId])
   @@index([anaesthetistId])
   @@index([scheduledDate])
   @@map("ot_requests")
+}
+
+/// A signed Agree / Refuse for one surgery. Append-only: the latest counts.
+model OtConsent {
+  id               String   @id @default(uuid())
+  tenantId         String   @map("tenant_id")
+  otRequestId      String   @map("ot_request_id")
+  patientId        String   @map("patient_id")
+  /// The surgery as it was named when consent was taken.
+  procedureName    String   @map("procedure_name") @db.VarChar(255)
+  formId           String   @map("form_id")
+  formVersion      Int      @map("form_version")
+  formSnapshot     Json     @map("form_snapshot")
+  /// Answers keyed by field, signatures included (PNG data URLs).
+  data             Json
+  /// 'agreed' | 'refused'
+  decision         String   @db.VarChar(10)
+  refusalReason    String?  @map("refusal_reason") @db.VarChar(500)
+  signedByName     String   @map("signed_by_name") @db.VarChar(150)
+  signedByRelation String   @map("signed_by_relation") @db.VarChar(50)
+  recordedById     String   @map("recorded_by_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  tenant     Tenant       @relation(fields: [tenantId], references: [id])
+  otRequest  OtRequest    @relation(fields: [otRequestId], references: [id])
+  patient    Patient      @relation(fields: [patientId], references: [id])
+  form       HospitalForm @relation(fields: [formId], references: [id])
+  recordedBy User         @relation("OtConsentRecorder", fields: [recordedById], references: [id])
+
+  @@index([tenantId, otRequestId, createdAt])
+  @@index([patientId])
+  @@map("ot_consents")
+}
+
+/// The anaesthetist's pre-anaesthesia check for one surgery.
+///
+/// A row is a private draft until `submittedAt` is set, and is never changed
+/// after that. Checking the patient again adds a new row; the latest submitted
+/// one counts. The answers are for the case's anaesthetist and surgeon only.
+model OtAnaesthesiaCheck {
+  id            String    @id @default(uuid())
+  tenantId      String    @map("tenant_id")
+  otRequestId   String    @map("ot_request_id")
+  patientId     String    @map("patient_id")
+  /// The surgery as it was named when the check was made.
+  procedureName String    @map("procedure_name") @db.VarChar(255)
+  /// 'full' (planned) | 'short' (emergency)
+  formType      String    @map("form_type") @db.VarChar(10)
+  formSnapshot  Json      @map("form_snapshot")
+  data          Json
+  /// 'fit' | 'fit_high_risk' | 'not_fit'; null while still a draft without one
+  decision      String?   @db.VarChar(20)
+  remarks       String?   @db.VarChar(2000)
+  checkedById   String    @map("checked_by_id")
+  submittedAt   DateTime? @map("submitted_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  tenant    Tenant    @relation(fields: [tenantId], references: [id])
+  otRequest OtRequest @relation(fields: [otRequestId], references: [id])
+  patient   Patient   @relation(fields: [patientId], references: [id])
+  checkedBy User      @relation(fields: [checkedById], references: [id])
+
+  @@index([tenantId, otRequestId, submittedAt])
+  @@index([patientId])
+  @@map("ot_anaesthesia_checks")
 }
 
 model IncidentReport {
@@ -9222,9 +9360,13 @@ model HospitalForm {
   draftSchema   Json?        @map("draft_schema")
   publishedAt   DateTime?    @map("published_at")
   publishedById String?      @map("published_by_id")
+  /// The hospital's OT consent form. At most one per tenant; filled from the
+  /// OT case, never from the nurses' forms list.
+  isOtConsent   Boolean      @default(false) @map("is_ot_consent")
   createdAt     DateTime     @default(now()) @map("created_at")
   updatedAt     DateTime     @updatedAt @map("updated_at")
 
+  otConsents  OtConsent[]
   tenant      Tenant                   @relation(fields: [tenantId], references: [id])
   template    FormTemplate?            @relation(fields: [templateId], references: [id])
   createdBy   User                     @relation("HospitalFormCreator", fields: [createdById], references: [id])

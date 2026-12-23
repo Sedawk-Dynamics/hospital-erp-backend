@@ -19,7 +19,7 @@ import { AppError } from '../../shared/appError';
 // ─────────────────────────────────────────────────────────────
 
 const GLOBAL_WRITER_ROLES = new Set(['super_admin']);
-const LOCAL_WRITER_ROLES = new Set(['super_admin', 'admin']);
+const LOCAL_WRITER_ROLES = new Set(['super_admin', 'admin', 'hospital_manager']);
 
 function canWriteGlobal(roles: string[]): boolean {
   return roles.some((r) => GLOBAL_WRITER_ROLES.has(r));

@@ -14,7 +14,7 @@ export const TARIFF_GST_FIELDS = [
   'sacCode', 'gstTreatment', 'taxRate', 'isCosmetic', 'gstEffectiveFrom', 'gstChangeReason', 'isActive',
 ] as const;
 
-export const TARIFF_GST_ROLES = ['super_admin', 'admin', 'billing_admin'] as const;
+export const TARIFF_GST_ROLES = ['super_admin', 'admin', 'hospital_manager', 'billing_admin'] as const;
 
 /**
  * The radiology admin keeps the scans: it sets a study's SAC and cosmetic flag

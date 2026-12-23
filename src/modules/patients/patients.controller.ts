@@ -6,6 +6,7 @@ import * as patientsService from './patients.service';
 import * as tempService from './patients.temporary.service';
 import * as deathService from './patients.death.service';
 import * as fileService from './patients.file.service';
+import * as mergeService from './patients.merge.service';
 
 export async function create(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
@@ -350,6 +351,42 @@ export async function registerTemporary(
       message: 'Temporary patient registered successfully',
       data: patient,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// Gap 031: two registered records of one patient, side by side.
+export async function duplicateMergePreview(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mergeService.previewMerge(
+      req.user!.tenantId,
+      req.params.id as string,
+      req.query.mergeId as string,
+    );
+    sendResponse({ res, message: 'Merge preview', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function duplicateMerge(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mergeService.mergePatients(req.user!.tenantId, req.user!.userId, req.params.id as string, {
+      mergeId: req.body.mergeId,
+      reason: req.body.reason,
+      choices: req.body.choices,
+    });
+    sendResponse({ res, message: `Merged ${data.retired.mrn} into ${data.kept.mrn}`, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function possibleDuplicates(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await mergeService.findPossibleDuplicates(req.user!.tenantId, req.params.id as string);
+    sendResponse({ res, message: 'Possible duplicates', data });
   } catch (err) {
     next(err);
   }

@@ -202,6 +202,25 @@ export function isAdvanceApplication(p: {
 }
 
 /**
+ * Gap item 283: an advance RECEIPT — money held on a patient's ADV- bill — that
+ * was taken before advances carried a receipt voucher number. Applications of
+ * an advance to a bill are not receipts and never get one. A drug return
+ * credited to the stay is a receipt even though its method reads 'advance'.
+ */
+export function needsReceiptVoucher(p: {
+  paymentType: string; paymentMethod: string | null; voucherNumber: string | null;
+  sourceAdvancePaymentId: string | null; transactionId: string | null; notes: string | null;
+  billNumber: string | null;
+}): boolean {
+  return (
+    p.paymentType === 'advance' &&
+    !p.voucherNumber &&
+    String(p.billNumber ?? '').startsWith('ADV-') &&
+    !isAdvanceApplication({ ...p, paymentMethod: p.paymentMethod === 'advance' ? null : p.paymentMethod })
+  );
+}
+
+/**
  * The document number a collection row is known by (gap item 361). An advance
  * receipt and a refund voucher carry their own voucher number from the GST
  * series (…/RV/…, …/RFV/…); every other payment has its receipt. The bill

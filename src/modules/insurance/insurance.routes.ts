@@ -89,7 +89,7 @@ insuranceRoutes.get('/sla-queue', authenticate, requirePermission('insurance', '
 // Gap 294: per-hospital SLA escalation (hours past deadline + target role).
 // Anyone on the module can read it; only a Hospital Admin can change it.
 insuranceRoutes.get('/sla-escalation-settings', authenticate, requirePermission('insurance', 'read'), adminController.getEscalationSettings);
-insuranceRoutes.put('/sla-escalation-settings', authenticate, requireRoles('admin', 'super_admin'), validate(updateEscalationSettingsSchema), adminController.updateEscalationSettings);
+insuranceRoutes.put('/sla-escalation-settings', authenticate, requireRoles('admin', 'hospital_manager', 'super_admin'), validate(updateEscalationSettingsSchema), adminController.updateEscalationSettings);
 insuranceRoutes.get('/workflow-analytics', authenticate, requirePermission('insurance', 'read'), validate(workflowReportQuerySchema), workflowController.getWorkflowAnalytics);
 
 // Distinct payer roles. A TPA administers a claim; it is not implicitly the
@@ -131,8 +131,8 @@ insuranceRoutes.get('/insurers/:id', authenticate, requirePermission('insurance'
 insuranceRoutes.put('/insurers/:id', authenticate, requirePermission('insurance', 'update'), validate(updateInsurerSchema), controller.updateInsurer);
 insuranceRoutes.delete('/insurers/:id', authenticate, requirePermission('insurance', 'delete'), validate(idParamSchema), controller.deleteInsurer);
 // Gap 293: merge a duplicate (:id) into the record to keep — Hospital Admin only.
-insuranceRoutes.get('/insurers/:id/merge-preview', authenticate, requireRoles('admin', 'super_admin'), validate(mergePayerPreviewSchema), adminController.previewInsurerMerge);
-insuranceRoutes.post('/insurers/:id/merge', authenticate, requireRoles('admin', 'super_admin'), validate(mergePayerSchema), adminController.mergeInsurer);
+insuranceRoutes.get('/insurers/:id/merge-preview', authenticate, requireRoles('admin', 'hospital_manager', 'super_admin'), validate(mergePayerPreviewSchema), adminController.previewInsurerMerge);
+insuranceRoutes.post('/insurers/:id/merge', authenticate, requireRoles('admin', 'hospital_manager', 'super_admin'), validate(mergePayerSchema), adminController.mergeInsurer);
 
 // ============================================================
 // TPA Providers
@@ -142,8 +142,8 @@ insuranceRoutes.get('/tpa', authenticate, requirePermission('insurance', 'read')
 insuranceRoutes.get('/tpa/:id', authenticate, requirePermission('insurance', 'read'), validate(idParamSchema), controller.getTPAById);
 insuranceRoutes.put('/tpa/:id', authenticate, requirePermission('insurance', 'update'), validate(updateTPASchema), controller.updateTPA);
 insuranceRoutes.delete('/tpa/:id', authenticate, requirePermission('insurance', 'delete'), validate(idParamSchema), controller.deleteTPA);
-insuranceRoutes.get('/tpa/:id/merge-preview', authenticate, requireRoles('admin', 'super_admin'), validate(mergePayerPreviewSchema), adminController.previewTpaMerge);
-insuranceRoutes.post('/tpa/:id/merge', authenticate, requireRoles('admin', 'super_admin'), validate(mergePayerSchema), adminController.mergeTpa);
+insuranceRoutes.get('/tpa/:id/merge-preview', authenticate, requireRoles('admin', 'hospital_manager', 'super_admin'), validate(mergePayerPreviewSchema), adminController.previewTpaMerge);
+insuranceRoutes.post('/tpa/:id/merge', authenticate, requireRoles('admin', 'hospital_manager', 'super_admin'), validate(mergePayerSchema), adminController.mergeTpa);
 
 // ============================================================
 // TPA Communication Logs

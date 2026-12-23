@@ -46,7 +46,8 @@ describe('a patient cancelling in the portal', () => {
     await cancelAppointmentAsPatient(USER, 'a@b.c', APPT);
 
     const where = vi.mocked(prisma.user.findMany).mock.calls[0][0]!.where as any;
-    expect(where.userRoles.some.role.name.in).toEqual(['front_desk', 'admin']);
+    // ...and the Hospital Manager, who gets what the admin gets.
+    expect(where.userRoles.some.role.name.in).toEqual(['front_desk', 'admin', 'hospital_manager']);
     expect(where.isActive).toBe(true);
   });
 

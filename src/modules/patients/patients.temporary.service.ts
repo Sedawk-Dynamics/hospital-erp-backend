@@ -26,7 +26,7 @@ import type {
  * orphaned. Unique `patientId` columns (singleton profile rows) are skipped: a
  * temp record never has them, and repointing could collide with the target's.
  */
-const PATIENT_REPOINT_DELEGATES: string[] = Prisma.dmmf.datamodel.models
+export const PATIENT_REPOINT_DELEGATES: string[] = Prisma.dmmf.datamodel.models
   .filter((m) =>
     m.fields.some(
       (f) => f.name === 'patientId' && f.kind === 'scalar' && !f.isUnique && !f.isId,
@@ -323,7 +323,7 @@ export async function registerTemporaryPatient(
  * automatically; if two of those collide the merge leaves both and says so in
  * the log, because picking a winner is a clinical decision.
  */
-async function reconcileOpenEncounters(
+export async function reconcileOpenEncounters(
   tx: Prisma.TransactionClient,
   tenantId: string,
   patientId: string,
@@ -405,7 +405,14 @@ export async function mergeTemporaryPatient(
     }
     await tx.patient.update({
       where: { id: tempId },
-      data: { isActive: false, mrn: `${temp.mrn}-MERGED`, notes: `Merged into ${target.mrn}` },
+      // mergedIntoId lets the temporary MRN still find the patient (gap 031).
+      data: {
+        isActive: false,
+        mrn: `${temp.mrn}-MERGED`,
+        notes: `Merged into ${target.mrn}`,
+        mergedIntoId: targetPatientId,
+        mergedAt: new Date(),
+      },
     });
 
     // The episode has followed the patient; make sure they are not now holding

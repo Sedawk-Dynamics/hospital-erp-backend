@@ -37,13 +37,15 @@ export const FORM_FIELD_TYPES = [
   // been going on, a reading and the moment it was taken.
   'text_duration',
   'number_date',
+  // Drawn on screen with a finger, pen or mouse; stored as a PNG data URL.
+  'signature',
   'section',
   'divider',
 ] as const;
 
 export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
-const widthSchema = z.enum(['full', 'half', 'third']).default('full');
+const widthSchema = z.enum(['full', 'half', 'third', 'quarter']).default('full');
 
 /**
  * Patient attributes a field can be prefilled from when the form is launched
@@ -74,7 +76,8 @@ const baseField = z.object({
     .max(60)
     .regex(/^[a-z][a-z0-9_]*$/, 'Field key must be snake_case starting with a letter'),
   label: z.string().min(1).max(200),
-  helpText: z.string().max(500).optional().nullable(),
+  // Long enough for the paragraphs of a consent form, which sit under a section.
+  helpText: z.string().max(5000).optional().nullable(),
   required: z.boolean().default(false),
   width: widthSchema,
   // Prefill this field from the patient the form is opened under. The value is
@@ -209,6 +212,10 @@ const numberDateField = baseField.extend({
   dateLabel: z.string().max(60).optional().nullable(),
 });
 
+const signatureField = baseField.extend({
+  type: z.literal('signature'),
+});
+
 // Section + divider are layout-only; nothing in the submission data refers
 // to them, but the renderer needs them in order so we keep them in the
 // `fields` array. Required is forced to false.
@@ -236,6 +243,7 @@ export const formFieldSchema = z.discriminatedUnion('type', [
   yesnoField,
   textDurationField,
   numberDateField,
+  signatureField,
   sectionField,
   dividerField,
 ]);
@@ -354,6 +362,11 @@ export const cloneTemplateSchema = z.object({
     .default({}),
 });
 
+export const setOtConsentFormSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z.object({ enabled: z.boolean() }),
+});
+
 export const archiveFormSchema = z.object({
   params: z.object({ id: z.string().uuid() }),
   body: z
@@ -381,12 +394,28 @@ export const createSubmissionSchema = z.object({
   }),
 });
 
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+
 export const listSubmissionsQuerySchema = z.object({
   query: paginationSchema.extend({
     patientId: z.string().uuid().optional(),
     formId: z.string().uuid().optional(),
     visitId: z.string().uuid().optional(),
     admissionId: z.string().uuid().optional(),
+    // Gap 036 — the submissions inbox: who submitted, between which IST days,
+    // and a patient name / MRN / phone search.
+    submittedById: z.string().uuid().optional(),
+    from: ymd.optional(),
+    to: ymd.optional(),
+    search: z.string().trim().max(100).optional(),
+  }),
+});
+
+/** Gap 036 — submissions per form over a date range (the forms report). */
+export const submissionsSummaryQuerySchema = z.object({
+  query: z.object({
+    from: ymd.optional(),
+    to: ymd.optional(),
   }),
 });
 
@@ -404,3 +433,4 @@ export type CreateSubmissionInput = z.infer<typeof createSubmissionSchema>['body
 export type ListTemplatesQuery = z.infer<typeof listTemplatesQuerySchema>['query'];
 export type ListHospitalFormsQuery = z.infer<typeof listHospitalFormsQuerySchema>['query'];
 export type ListSubmissionsQuery = z.infer<typeof listSubmissionsQuerySchema>['query'];
+export type SubmissionsSummaryQuery = z.infer<typeof submissionsSummaryQuerySchema>['query'];

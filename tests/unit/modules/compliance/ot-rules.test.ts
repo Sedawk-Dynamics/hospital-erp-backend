@@ -312,11 +312,18 @@ describe('OT booking — clash checks (gap 351)', () => {
     expect((prisma.otRequest.findMany as any).mock.calls[0][0].where.id).toEqual({ not: 'ot-1' });
   });
 
-  it('saves the booking when the clash is confirmed as an override', async () => {
-    vi.mocked(prisma.otRequest.findMany).mockResolvedValueOnce([clashing] as any);
-    await scheduleOT(TENANT, 'ot-1', 'u-1', {
-      scheduledDate: '2026-11-20', scheduledStartTime: '09:00', rescheduleReason: 'moved', overrideConflicts: true,
-    } as any);
+  it('moves onto a busy slot only for an emergency with a reason', async () => {
+    const move = (over: object) =>
+      scheduleOT(TENANT, 'ot-1', 'u-1', {
+        scheduledDate: '2026-11-20', scheduledStartTime: '09:00', rescheduleReason: 'moved',
+        overrideConflicts: true, overrideReason: 'Ruptured appendix', ...over,
+      } as any);
+    vi.mocked(prisma.otRequest.findMany).mockResolvedValue([clashing] as any);
+    await expect(move({})).rejects.toMatchObject({ code: 'OT_CONFLICT' });
+    expect(prisma.otRequest.update).not.toHaveBeenCalled();
+
+    vi.mocked(prisma.otRequest.findFirst).mockResolvedValue({ ...REQ, urgency: 'emergency' } as any);
+    await move({});
     expect(prisma.otRequest.update).toHaveBeenCalled();
   });
 });
@@ -359,55 +366,19 @@ describe('OT lifecycle — start/complete (gaps 352, 354)', () => {
     expect(patch.actualEndTime.toISOString()).toBe('2026-11-14T10:00:00.000Z');
   });
 
-  it('says nothing will be billed when no price is configured', async () => {
-    vi.mocked(prisma.otRequest.findFirst).mockResolvedValueOnce(RUNNING as any);
+  it.each([null, 25000])('bills nothing on Complete (amount %s) and asks the front desk and admin', async (billingAmount) => {
+    vi.mocked(prisma.otRequest.findFirst).mockResolvedValueOnce({ ...RUNNING, billingAmount } as any);
+    vi.mocked(prisma.admission.findFirst).mockResolvedValue({ id: 'adm-1' } as any);
+    vi.mocked(prisma.otRequest.update).mockImplementation((async (a: any) => ({ ...RUNNING, visitId: 'v-1', billingAmount, ...a.data })) as any);
+    vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'desk-1' }] as any);
     const out: any = await updateOTRequest(TENANT, 'ot-1', 'u-1', { status: 'completed' } as any);
-    expect(out.billing).toMatchObject({ posted: false, amount: 0 });
-    expect(out.billing.message).toMatch(/nothing will be billed/);
     expect(billOtRequest).not.toHaveBeenCalled();
-  });
-
-  it('posts the configured price to the stay on Complete', async () => {
-    vi.mocked(prisma.otRequest.findFirst).mockResolvedValueOnce({ ...RUNNING, billingAmount: 25000 } as any);
-    vi.mocked(prisma.otRequest.update).mockImplementation(
-      (async (a: any) => ({ ...RUNNING, billingAmount: 25000, ...a.data })) as any,
-    );
-    const out: any = await updateOTRequest(TENANT, 'ot-1', 'u-1', { status: 'completed' } as any);
-    expect(billOtRequest).toHaveBeenCalledWith(TENANT, 'ot-1', 'u-1');
-    expect(out.billing).toMatchObject({ posted: true, amount: 25000, billNumber: 'IP-0001' });
-  });
-
-  // Gap 352 (retest): a ₹0 tariff is billed as a labelled no-charge line, not skipped.
-  it('posts a ₹0 — no charge tariff on Complete instead of skipping it', async () => {
-    vi.mocked(prisma.otRequest.findFirst).mockResolvedValueOnce({ ...RUNNING, serviceTariffId: 't-0' } as any);
-    vi.mocked(prisma.otRequest.update).mockImplementation(
-      (async (a: any) => ({ ...RUNNING, serviceTariffId: 't-0', ...a.data })) as any,
-    );
-    vi.mocked(prisma.serviceTariff.findFirst).mockResolvedValue({
-      id: 't-0', serviceName: 'Free camp cataract', basePrice: 0,
-    } as any);
-    const out: any = await updateOTRequest(TENANT, 'ot-1', 'u-1', { status: 'completed' } as any);
-    expect(billOtRequest).toHaveBeenCalledWith(TENANT, 'ot-1', 'u-1');
-    expect(out.billing).toMatchObject({ posted: true, amount: 0 });
-    expect(out.billing.message).toContain('₹0 — no charge');
-    vi.mocked(prisma.serviceTariff.findFirst).mockReset();
-  });
-
-  it('posts the component lines and leaves billingAmount as typed (no manual override)', async () => {
-    vi.mocked(prisma.otRequest.findFirst).mockResolvedValueOnce({ ...RUNNING, serviceTariffId: 't-c' } as any);
-    vi.mocked(prisma.otRequest.update).mockImplementation(
-      (async (a: any) => ({ ...RUNNING, serviceTariffId: 't-c', ...a.data })) as any,
-    );
-    vi.mocked(prisma.serviceTariff.findFirst).mockResolvedValue({
-      id: 't-c', serviceName: 'Appendectomy', basePrice: 15000, otTheatreCharge: 5000, otSurgeonCharge: 10000,
-    } as any);
-    const out: any = await updateOTRequest(TENANT, 'ot-1', 'u-1', { status: 'completed' } as any);
-    expect(out.billing).toMatchObject({ posted: true, amount: 15000 });
-    expect(out.billing.message).toContain('Theatre charge ₹5,000');
-    // Writing the total back made every later read treat it as a one-line manual charge.
-    const amountWrites = (prisma.otRequest.update as any).mock.calls.filter((c: any) => 'billingAmount' in c[0].data);
-    expect(amountWrites).toHaveLength(0);
-    vi.mocked(prisma.serviceTariff.findFirst).mockReset();
+    expect(out.billing).toEqual({ posted: false, message: expect.stringMatching(/front desk or hospital admin adds/) });
+    const roles = (prisma.user.findMany as any).mock.calls[0][0].where.userRoles.some.role.name.in;
+    expect(roles.sort()).toEqual(['admin', 'front_desk', 'hospital_manager']);
+    expect((prisma.notification.createMany as any).mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ userId: 'desk-1', referenceType: 'ot_cost_pending', referenceId: 'adm-1' }),
+    ]);
   });
 });
 

@@ -753,6 +753,21 @@ describe('catalogue import', () => {
     expect(proposals).toHaveLength(0);
   });
 
+  it('warns when a new test measures the same things as one already there (ADMIN-369)', async () => {
+    tests.push({
+      id: 'thy', tenantId: T, testName: 'Thyroid Profile', testCode: 'TFT', isActive: true, sampleType: 'Serum',
+      parameters: [{ id: 't3', name: 'T3' }, { id: 't4', name: 'T4' }, { id: 'tsh', name: 'TSH' }],
+    });
+    const out = await previewImport(T, ['admin'], [
+      row(2, { testName: 'T3 T4 TSH', price: 600, parameterName: 'Triiodothyronine (T3)' }),
+      row(3, { testName: 'T3 T4 TSH', parameterName: 'Thyroxine (T4)' }),
+      row(4, { testName: 'T3 T4 TSH', parameterName: 'TSH' }),
+    ]);
+    const plan = out.tests.find((p: Any) => p.testName === 'T3 T4 TSH');
+    expect(plan.warnings.join(' ')).toMatch(/Looks like Thyroid Profile, already in the catalogue/);
+    tests.pop();
+  });
+
   it('saves ticked tests only; ranges become pending', async () => {
     const rows = [
       row(2, { testCode: 'CBC', testName: 'CBC', parameterName: 'Hemoglobin', refLow: 12, refHigh: 16 }),

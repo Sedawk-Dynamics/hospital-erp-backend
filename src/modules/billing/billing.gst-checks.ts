@@ -14,7 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import { AppError } from '../../shared/appError';
-import { checkGstin, r2, stateNameForCode } from '../../shared/gst';
+import { checkGstin, equaliseHalves, r2, stateNameForCode } from '../../shared/gst';
 
 export interface BuyerInput {
   gstin?: string | null;
@@ -280,9 +280,30 @@ export function resplitLine(
   if (interState) {
     return { cgstRate: 0, cgstAmount: 0, sgstRate: 0, sgstAmount: 0, igstRate: rate, igstAmount: tax };
   }
-  // In paise, odd paisa to CGST — the same rule as shared/gst splitTax.
+  // In paise, odd paisa to CGST — the same rule as shared/gst splitTax. Finalising
+  // then makes the two halves equal ({@link equalHalvesFor}).
   const paise = Math.round(tax * 100);
   const cg = Math.ceil(paise / 2);
   const half = Math.round((rate / 2) * 100) / 100;
   return { cgstRate: half, cgstAmount: cg / 100, sgstRate: half, sgstAmount: (paise - cg) / 100, igstRate: 0, igstAmount: 0 };
+}
+
+/**
+ * #312: a draft line added before both heads used one half-rate figure still
+ * holds CGST ₹0.03 / SGST ₹0.02, and finalising issued it like that. Returns the
+ * corrected money for such a line, or null when there is nothing to correct.
+ */
+export function equalHalvesFor(line: {
+  taxPercent?: unknown; taxableValue?: unknown; totalAmount?: unknown; taxInclusive?: boolean | null;
+  cgstAmount?: unknown; sgstAmount?: unknown; igstAmount?: unknown; cessAmount?: unknown;
+}): { cgstAmount: number; sgstAmount: number; taxAmount: number; taxableValue: number; totalAmount: number } | null {
+  const num = (v: unknown) => Number(v ?? 0);
+  const fixed = equaliseHalves({
+    cgst: num(line.cgstAmount), sgst: num(line.sgstAmount), igst: num(line.igstAmount), cess: num(line.cessAmount),
+    ratePercent: num(line.taxPercent), taxableValue: num(line.taxableValue), totalAmount: num(line.totalAmount),
+    taxInclusive: line.taxInclusive ?? false,
+  });
+  if (!fixed) return null;
+  const { cgst, sgst, ...money } = fixed;
+  return { cgstAmount: cgst, sgstAmount: sgst, ...money };
 }

@@ -28,7 +28,7 @@ import { logger } from '../../config/logger';
 import { r2 } from '../../shared/gst';
 import { matchKeyFor, parseGstr2b } from './gstr2b-parse';
 import { getPurchaseRegister } from './gst-reports.purchase';
-import { returnPeriod as returnPeriodFor } from './gst-reports.gstr1-json';
+import { returnPeriod as returnPeriodFor, returnPeriodLabel } from './gst-reports.gstr1-json';
 
 /**
  * How far apart two figures may be and still count as matched.
@@ -504,7 +504,7 @@ export async function reconcileGstr2b(
       ...(statement
         ? []
         : [
-            `No GSTR-2B has been imported for ${period}. Until one is, every purchase in the period shows as not declared by its supplier.`,
+            `No GSTR-2B has been imported for ${returnPeriodLabel(period)}. Until one is, every purchase in the period shows as not declared by its supplier.`,
           ]),
       `Matched within ₹${MATCH_TOLERANCE}: suppliers round at the line and we round at the batch, and a real discrepancy is never one rupee.`,
       'Invoices are matched on supplier GSTIN plus the invoice number with punctuation stripped — "SUP/001" and "SUP-001" are the same invoice.',

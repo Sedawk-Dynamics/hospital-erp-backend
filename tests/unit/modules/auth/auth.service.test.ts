@@ -303,6 +303,7 @@ describe('authService', () => {
             },
           },
         },
+        orderBy: { createdAt: 'asc' },
       });
       expect(bcrypt.compare).toHaveBeenCalledWith('StrongP@ss1', 'hashed-password-123');
     });

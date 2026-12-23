@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../../../src/config/database';
-import { applyPaymentToBill } from '../../../../src/modules/billing/bill-payment-ledger';
+import { applyPaymentToBill, needsReceiptVoucher } from '../../../../src/modules/billing/bill-payment-ledger';
 
 describe('bill payment ledger', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -145,5 +145,24 @@ describe('bill payment ledger', () => {
         status: 'partially_paid',
       },
     });
+  });
+});
+
+// Gap item 283: which advances the voucher repair script numbers.
+describe('needsReceiptVoucher', () => {
+  const base = {
+    paymentType: 'advance', paymentMethod: 'cash', voucherNumber: null, sourceAdvancePaymentId: null,
+    transactionId: 'IPDEPRCPT:adm-1', notes: 'Admission deposit received', billNumber: 'ADV-1234',
+  };
+  it('numbers an old deposit or desk advance receipt', () => {
+    expect(needsReceiptVoucher(base)).toBe(true);
+    expect(needsReceiptVoucher({ ...base, transactionId: null })).toBe(true);
+    expect(needsReceiptVoucher({ ...base, paymentMethod: 'advance' })).toBe(true); // a drug return credited
+  });
+  it('leaves numbered receipts and uses of an advance alone', () => {
+    expect(needsReceiptVoucher({ ...base, voucherNumber: 'RV/1' })).toBe(false);
+    expect(needsReceiptVoucher({ ...base, transactionId: 'IPDEP:adm-1', billNumber: 'BILL-1' })).toBe(false);
+    expect(needsReceiptVoucher({ ...base, sourceAdvancePaymentId: 'x' })).toBe(false);
+    expect(needsReceiptVoucher({ ...base, billNumber: 'BILL-1' })).toBe(false);
   });
 });

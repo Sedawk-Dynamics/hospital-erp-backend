@@ -75,6 +75,16 @@ appointmentRoutes.put(
   controller.updateDoctorSchedule,
 );
 
+// The same doctor's weekly timings in their other hospitals, so the timings
+// screen can show when they are busy there (gap #002). Doctor of this hospital
+// only; another owner's hospital is not named.
+appointmentRoutes.get(
+  '/doctors/:id/other-hospital-timings',
+  authenticate,
+  validate(doctorIdParamSchema),
+  controller.getOtherHospitalTimings,
+);
+
 // Create doctor leave (doctor self-service — starts in pending state)
 appointmentRoutes.post(
   '/doctors/:id/leaves',

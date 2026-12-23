@@ -28,7 +28,7 @@
 // was paid", which is a different and much more alarming statement.
 // ---------------------------------------------------------------------------
 
-import { r2 } from '../../shared/gst';
+import { hasOddPaisa, r2 } from '../../shared/gst';
 import { financialYearFor } from './gst-document.service';
 import {
   getSalesRegister,
@@ -72,6 +72,32 @@ export function financialYearWindow(financialYear?: string): {
     from: `${startYear}-04-01`,
     to: `${startYear + 1}-03-31`,
   };
+}
+
+/** A saved line whose CGST and SGST are one paisa apart, and what the return adds. */
+export interface RoundingLine {
+  ref: '4A' | '4B' | '4I' | '4J';
+  documentNumber: string | null;
+  date: Date;
+  description: string;
+  cgstAmount: number;
+  sgstAmount: number;
+  /** Signed like the line: a credit note's paisa is negative. */
+  cgstAdded: number;
+  sgstAdded: number;
+}
+
+/**
+ * The paisa that makes CGST equal SGST on one saved line (gap item 312), or null.
+ *
+ * The LOWER head is brought up to the higher, so the return never declares less
+ * tax than the invoice collected, and a credit note takes back exactly what its
+ * invoice added.
+ */
+export function oddPaisaOf(line: { cgstAmount: number; sgstAmount: number; igstAmount: number }) {
+  if (!hasOddPaisa({ cgst: line.cgstAmount, sgst: line.sgstAmount, igst: line.igstAmount })) return null;
+  const higher = Math.abs(line.cgstAmount) > Math.abs(line.sgstAmount) ? line.cgstAmount : line.sgstAmount;
+  return { cgstAdded: r2(higher - line.cgstAmount), sgstAdded: r2(higher - line.sgstAmount) };
 }
 
 /**
@@ -119,6 +145,36 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
   const exemptSideCredit = exemptSide(byTreatment.credit);
   const exemptSideDebit = exemptSide(byTreatment.debit);
 
+  // Gap item 312: lines billed before both heads used one half-rate figure hold
+  // CGST and SGST a paisa apart. The invoices stay as issued; the return adds the
+  // paisa, and lists every line it did so for.
+  const roundingLines: RoundingLine[] = [];
+  for (const l of register.rows) {
+    if (l.gstTreatment !== 'taxable') continue;
+    const odd = oddPaisaOf(l);
+    if (odd) {
+      roundingLines.push({
+        ref: l.recipientGstin ? '4B' : '4A', documentNumber: l.invoiceNumber ?? l.billNumber,
+        date: l.billDate, description: l.description,
+        cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, ...odd,
+      });
+    }
+  }
+  for (const r of applied) {
+    for (const i of r.items) {
+      const odd = i.gstTreatment === 'taxable' ? oddPaisaOf(i) : null;
+      if (odd) {
+        roundingLines.push({
+          ref: r.noteType === 'debit' ? '4J' : '4I', documentNumber: r.creditNoteNumber,
+          date: new Date(r.issueDate), description: i.description,
+          cgstAmount: i.cgstAmount, sgstAmount: i.sgstAmount, ...odd,
+        });
+      }
+    }
+  }
+  const added = (k: 'cgstAdded' | 'sgstAdded', ref?: string) =>
+    r2(roundingLines.reduce((t, x) => (ref && x.ref !== ref ? t : t + x[k]), 0));
+
   // Table 4 — outward supplies on which tax IS payable.
   const table4 = {
     label: 'Table 4 — Outward supplies on which tax is payable',
@@ -129,8 +185,8 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
         // TAXABLE lines only. The B2C total also holds the exempt turnover,
         // which is 5D — counting it here put it in both tables (gap item 277).
         taxableValue: b2c.taxableTotals.taxableValue,
-        cgstAmount: b2c.taxableTotals.cgstAmount,
-        sgstAmount: b2c.taxableTotals.sgstAmount,
+        cgstAmount: r2(b2c.taxableTotals.cgstAmount + added('cgstAdded', '4A')),
+        sgstAmount: r2(b2c.taxableTotals.sgstAmount + added('sgstAdded', '4A')),
         igstAmount: b2c.taxableTotals.igstAmount,
         cessAmount: b2c.taxableTotals.cessAmount,
         source: 'A-5 B2C Summary — taxable supplies only',
@@ -139,8 +195,8 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
         ref: '4B',
         label: 'Supplies to registered persons (B2B)',
         taxableValue: b2b.taxableTotals.taxableValue,
-        cgstAmount: b2b.taxableTotals.cgstAmount,
-        sgstAmount: b2b.taxableTotals.sgstAmount,
+        cgstAmount: r2(b2b.taxableTotals.cgstAmount + added('cgstAdded', '4B')),
+        sgstAmount: r2(b2b.taxableTotals.sgstAmount + added('sgstAdded', '4B')),
         igstAmount: b2b.taxableTotals.igstAmount,
         cessAmount: b2b.taxableTotals.cessAmount,
         source: 'A-4 B2B Invoice Register — taxable supplies only',
@@ -162,8 +218,8 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
         // exempt / nil / non-GST bills belong in 5H, not here.
         // Each cancellation counted once (gap item 277): see `applied` above.
         taxableValue: taxableSide.credit.taxableValue,
-        cgstAmount: taxableSide.credit.cgstAmount,
-        sgstAmount: taxableSide.credit.sgstAmount,
+        cgstAmount: r2(taxableSide.credit.cgstAmount + added('cgstAdded', '4I')),
+        sgstAmount: r2(taxableSide.credit.sgstAmount + added('sgstAdded', '4I')),
         igstAmount: taxableSide.credit.igstAmount,
         cessAmount: 0,
         source: 'A-6 Credit and Debit Note Register (figures are negative)',
@@ -172,8 +228,8 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
         ref: '4J',
         label: 'Debit notes issued against 4A–4F',
         taxableValue: taxableSide.debit.taxableValue,
-        cgstAmount: taxableSide.debit.cgstAmount,
-        sgstAmount: taxableSide.debit.sgstAmount,
+        cgstAmount: r2(taxableSide.debit.cgstAmount + added('cgstAdded', '4J')),
+        sgstAmount: r2(taxableSide.debit.sgstAmount + added('sgstAdded', '4J')),
         igstAmount: taxableSide.debit.igstAmount,
         cessAmount: 0,
         source: 'A-6 Credit and Debit Note Register',
@@ -283,7 +339,12 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
      * "nothing was paid", which is a different and much more alarming
      * statement than "we do not hold this figure".
      */
-    taxPayable: gstr3b.outwardTaxable,
+    taxPayable: {
+      ...gstr3b.outwardTaxable,
+      cgstAmount: r2(gstr3b.outwardTaxable.cgstAmount + added('cgstAdded')),
+      sgstAmount: r2(gstr3b.outwardTaxable.sgstAmount + added('sgstAdded')),
+      taxAmount: r2(gstr3b.outwardTaxable.taxAmount + added('cgstAdded') + added('sgstAdded')),
+    },
     taxPaid: null as null,
     note:
       'Tax actually paid is not held here — it is declared and settled on the portal in GSTR-3B. ' +
@@ -338,20 +399,30 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
     /* no archive readable → only the computed check is shown */
   }
   const heads = ['taxableValue', 'cgstAmount', 'sgstAmount', 'igstAmount'] as const;
+  // What the return added to the saved lines. The months hold the saved amounts,
+  // so it is named as its own figure and the two sides still have to agree.
+  const roundingAdded: Record<(typeof heads)[number], number> = {
+    taxableValue: 0, cgstAmount: added('cgstAdded'), sgstAmount: added('sgstAdded'), igstAmount: 0,
+  };
+  const unexplained = (k: (typeof heads)[number]) => r2(table4Net(k) - roundingAdded[k] - sumMonths(k));
   const monthlyCheck = {
     label: 'Check — Table 4 (net of 4I/4J) against the sum of the monthly GSTR-3B 3.1(a)',
     annual: Object.fromEntries(heads.map((k) => [k, table4Net(k)])) as Record<(typeof heads)[number], number>,
     sumOfMonths: Object.fromEntries(heads.map((k) => [k, sumMonths(k)])) as Record<(typeof heads)[number], number>,
-    difference: Object.fromEntries(heads.map((k) => [k, r2(table4Net(k) - sumMonths(k))])) as Record<(typeof heads)[number], number>,
-    agrees: heads.every((k) => Math.abs(table4Net(k) - sumMonths(k)) < 0.01),
+    roundingAdded,
+    /** Table 4 less the rounding added, less the months. */
+    difference: Object.fromEntries(heads.map((k) => [k, unexplained(k)])) as Record<(typeof heads)[number], number>,
+    agrees: heads.every((k) => Math.abs(unexplained(k)) < 0.01),
     months: monthly,
     /** What was actually filed from this system, month by month, where it was. */
     filed: {
       months: filedMonths.length,
       ...Object.fromEntries(heads.map((k) => [k, r2(filedMonths.reduce((t, x) => t + x[k], 0))])),
     },
-    /** CGST and SGST should be equal on intra-State supplies; the gap is legacy rounding. */
+    /** Zero once the odd paisas are added. Anything left is NOT rounding and has to be looked at. */
     cgstSgstGap: r2(table4Net('cgstAmount') - table4Net('sgstAmount')),
+    /** The saved lines behind `roundingAdded` (gap item 312). */
+    roundingLines,
   };
 
   // ── Check: the treatment buckets against the register (gap item 277) ──

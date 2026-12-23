@@ -1,6 +1,7 @@
 export const SYSTEM_ROLES = [
   'super_admin',
   'admin',
+  'hospital_manager',
   'doctor',
   'patient',
   'nurse',

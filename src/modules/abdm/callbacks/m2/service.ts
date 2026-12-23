@@ -2,6 +2,8 @@
 import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
+import { patientCarecontext } from "../../m2/service";
+
 
 type OnGenerateTokenBody = {
   abhaAddress?: string;
@@ -178,6 +180,7 @@ export const discover=async(data:DiscoverBody,requestId:string)=>{
         }
       })
     }
+    await patientCarecontext();
     return logAndAck("m2 care-context-discover",data)
 }
 

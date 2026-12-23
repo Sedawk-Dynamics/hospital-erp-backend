@@ -12,10 +12,13 @@ import {
   createTemporaryPatientSchema,
   registerTemporaryPatientSchema,
   mergeTemporaryPatientSchema,
+  duplicateMergePreviewSchema,
+  duplicateMergeSchema,
   recordPatientDeathSchema,
   clearPatientDeathSchema,
 } from './patients.validation';
 import * as controller from './patients.controller';
+import { MERGE_ROLES } from './patients.merge.service';
 
 export const patientRoutes = Router();
 
@@ -47,7 +50,7 @@ patientRoutes.post(
 patientRoutes.post(
   '/:id/death',
   authenticate,
-  requireRoles('doctor', 'admin', 'super_admin'),
+  requireRoles('doctor', 'admin', 'hospital_manager', 'super_admin'),
   validate(recordPatientDeathSchema),
   controller.recordDeath,
 );
@@ -58,7 +61,7 @@ patientRoutes.post(
 patientRoutes.delete(
   '/:id/death',
   authenticate,
-  requireRoles('admin', 'super_admin'),
+  requireRoles('admin', 'hospital_manager', 'super_admin'),
   validate(clearPatientDeathSchema),
   controller.clearDeath,
 );
@@ -179,6 +182,30 @@ patientRoutes.post(
   requirePermission('patients', 'update'),
   validate(mergeTemporaryPatientSchema),
   controller.mergeTemporary,
+);
+
+// Gap 031: merge two registered records of one patient. Only a Hospital Admin:
+// a merge moves a person's whole record and cannot be undone from the screen.
+patientRoutes.get(
+  '/:id/possible-duplicates',
+  authenticate,
+  requireRoles(...MERGE_ROLES),
+  validate(patientIdParamSchema),
+  controller.possibleDuplicates,
+);
+patientRoutes.get(
+  '/:id/duplicate-merge/preview',
+  authenticate,
+  requireRoles(...MERGE_ROLES),
+  validate(duplicateMergePreviewSchema),
+  controller.duplicateMergePreview,
+);
+patientRoutes.post(
+  '/:id/duplicate-merge',
+  authenticate,
+  requireRoles(...MERGE_ROLES),
+  validate(duplicateMergeSchema),
+  controller.duplicateMerge,
 );
 
 // Add emergency contact

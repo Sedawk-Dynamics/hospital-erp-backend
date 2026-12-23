@@ -103,7 +103,7 @@ import { DRUG_GST_CLASSIFIER_VERSION, inferCatalogDrugGst } from '../drug-master
 // inventory_manager is included because the drug-stock pages (formulary,
 // batches, catalog, GST) now live under the Inventory module and that role
 // owns inventory management across drugs + consumables.
-const PHARMACY_ADMIN_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin', 'inventory_manager']);
+const PHARMACY_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin', 'inventory_manager']);
 
 export function assertPharmacyAdmin(roles: string[], action = 'manage pharmacy master data'): void {
   if (!roles.some((r) => PHARMACY_ADMIN_ROLES.has(r))) {
@@ -850,7 +850,7 @@ async function backfillFormularyIdentity(
   try {
     const f = await prisma.drugFormulary.findFirst({
       where: { id: formularyId, tenantId },
-      select: { gtin: true, hsnCode: true, manufacturerCode: true },
+      select: { gtin: true, hsnCode: true, manufacturerCode: true, drugName: true, taxPercent: true, gstTreatment: true },
     });
     if (!f) return;
     const data: any = {};
@@ -876,6 +876,17 @@ async function backfillFormularyIdentity(
     if (ids.manufacturerCode?.trim() && !f.manufacturerCode) data.manufacturerCode = ids.manufacturerCode.trim();
     if (Object.keys(data).length) {
       await prisma.drugFormulary.update({ where: { id: formularyId }, data });
+      // Gap item 279: an HSN filled in from the receipt is a code change.
+      if (data.hsnCode) {
+        const { recordItemRateChange } = await import('../gst/gst-rate-log');
+        const state = (code: string | null) => ({
+          rate: f.taxPercent == null ? null : Number(f.taxPercent), code, treatment: f.gstTreatment ?? null,
+        });
+        await recordItemRateChange({
+          tenantId, itemType: 'drug', itemId: formularyId, itemName: f.drugName,
+          before: state(null), after: state(data.hsnCode), reason: 'HSN filled in from a stock receipt',
+        });
+      }
     }
   } catch (err) {
     logger.warn({ tenantId, formularyId, err: err instanceof Error ? err.message : err }, 'backfillFormularyIdentity skipped');
@@ -1711,7 +1722,41 @@ export async function importFormularyItem(
     { tenantId, formularyId: item.id, drugMasterId: master.id },
     'Formulary item imported from catalog',
   );
+  void logImportedGst(tenantId, async () => [item]);
   return { item: saved, status: 'created' as const };
+}
+
+/**
+ * Gap 263: an imported drug's first GST rate goes in the rate-change log, as a
+ * hand-added drug's does. Best effort — a failed log never blocks the import.
+ */
+async function logImportedGst(
+  tenantId: string,
+  loadRows: () => Promise<
+    Array<{ id: string; drugName: string; taxPercent: unknown; hsnCode: string | null; gstTreatment: string | null }>
+  >,
+): Promise<void> {
+  try {
+    const { recordItemRateChange } = await import('../gst/gst-rate-log');
+    for (const r of await loadRows()) {
+      // eslint-disable-next-line no-await-in-loop
+      await recordItemRateChange({
+        tenantId,
+        itemType: 'drug',
+        itemId: r.id,
+        itemName: r.drugName,
+        before: null,
+        after: {
+          rate: r.taxPercent == null ? null : Number(r.taxPercent),
+          code: r.hsnCode ?? null,
+          treatment: r.gstTreatment ?? null,
+        },
+        reason: 'Imported from the drug catalogue',
+      });
+    }
+  } catch (err) {
+    logger.warn({ err, tenantId }, 'GST rate-change log for a catalogue import failed');
+  }
 }
 
 /**
@@ -1856,6 +1901,15 @@ export async function importFormularyItemsBulk(
       });
       await classifyFormularyItems(rows.map((r) => r.id));
     }
+
+    // createMany returns no ids, so the new rows are read back for the log.
+    const importedIds = toCreate.map((m) => m.id);
+    void logImportedGst(tenantId, () =>
+      prisma.drugFormulary.findMany({
+        where: { tenantId, drugMasterId: { in: importedIds } },
+        select: { id: true, drugName: true, taxPercent: true, hsnCode: true, gstTreatment: true },
+      }),
+    );
   }
 
   logger.info(
@@ -4727,7 +4781,7 @@ export async function createPharmacySale(
         encounterType: saleAdmissionId ? 'ip' : 'op',
         saleAdmissionId,
         // G-4: the B2B buyer. Goods handed over at the counter are supplied
-        // where they are delivered (IGST Act s.10(1)(d)), so the place of
+        // where they are delivered (IGST Act s.10(1)), so the place of
         // supply stays the hospital's state even for an out-of-state GSTIN.
         ...(saleBuyer.recipientGstin
           ? {
@@ -4827,22 +4881,36 @@ export async function createPharmacySale(
 
     // 4. Record the payment(s) taken at the counter — one row per tender so a
     // split bill (cash + UPI) shows each mode on the receipt and in reports.
+    // Gap item 283: the part paid from the stay's advance is linked to the
+    // deposit receipt(s) it uses, so the advances register shows it as adjusted
+    // against this sale and its balance still equals the deposit ledger.
+    const billing = advanceAdmissionId ? await import('../billing/billing.service') : null;
     for (const p of paymentLines) {
-      await tx.payment.create({
-        data: {
-          tenantId,
-          billId: bill.id,
-          patientId,
-          paymentDate: new Date(),
-          amount: p.amount,
-          paymentMethod: p.method as any,
-          paymentSource: 'frontdesk',
-          status: 'completed',
-          processedBy: userId,
-          transactionId: p.reference,
-          notes: 'Pharmacy counter sale',
-        },
-      });
+      const slices =
+        p.method === 'advance' && billing && advanceAdmissionId && patientId
+          ? billing.allocateAdvanceDrawdown(
+              await billing.stayDepositReceiptsWithHeadroom(tx, tenantId, patientId, advanceAdmissionId),
+              p.amount,
+            )
+          : [{ sourceId: null, amount: p.amount }];
+      for (const slice of slices) {
+        await tx.payment.create({
+          data: {
+            tenantId,
+            billId: bill.id,
+            patientId,
+            paymentDate: new Date(),
+            amount: slice.amount,
+            paymentMethod: p.method as any,
+            paymentSource: 'frontdesk',
+            status: 'completed',
+            processedBy: userId,
+            transactionId: p.reference,
+            notes: 'Pharmacy counter sale',
+            ...(slice.sourceId ? { sourceAdvancePaymentId: slice.sourceId } : {}),
+          },
+        });
+      }
     }
 
     // 5. Keep the prescription queue coherent for Rx-linked sales.
@@ -5868,6 +5936,7 @@ export async function getWardLedger(
   ]);
   const batchById = new Map(batches.map((b) => [b.id, b]));
   const patientById = new Map(patients.map((p) => [p.id, p]));
+  const docNumber = await wardLedgerDocumentNumbers(tenantId, query.wardId, rows);
   const items = rows.map((r) => {
     const b = batchById.get(r.drugBatchId);
     const p = r.patientId ? patientById.get(r.patientId) : null;
@@ -5881,9 +5950,63 @@ export async function getWardLedger(
       patient: p ? `${p.firstName} ${p.lastName ?? ''}`.trim() : null,
       patientMrn: p?.mrn ?? null,
       reason: r.reason,
+      documentNumber: docNumber(r),
     };
   });
   return { items, total: items.length };
+}
+
+const TRANSFER_REASON = /^Stock transfer\s+(\S+)/i;
+// How far a transfer's receive time may sit from its ward-ledger row.
+const TRANSFER_MATCH_MS = 5 * 60 * 1000;
+
+/**
+ * ADMIN-349: the document behind each ward-ledger row. A received row names its
+ * transfer (ST-…) — from the reason the transfer writes, or, for rows written
+ * before it did, the received transfer of the same batch and quantity into this
+ * ward at that moment. A dispensed row names its bill. A direct issue from the
+ * central pharmacy has no document, and stays null.
+ */
+async function wardLedgerDocumentNumbers(
+  tenantId: string,
+  wardId: string,
+  rows: Array<{ id: string; movementType: string; drugBatchId: string; quantity: number; billId: string | null; reason: string | null; createdAt: Date }>,
+): Promise<(r: { id: string }) => string | null> {
+  const out = new Map<string, string>();
+  const billIds = [...new Set(rows.map((r) => r.billId).filter((v): v is string => !!v))];
+  const unmatched = rows.filter((r) => r.movementType === 'received' && !TRANSFER_REASON.test(r.reason ?? ''));
+  const [bills, transfers] = await Promise.all([
+    billIds.length
+      ? prisma.bill.findMany({ where: { tenantId, id: { in: billIds } }, select: { id: true, billNumber: true } })
+      : Promise.resolve([]),
+    unmatched.length
+      ? prisma.stockTransfer.findMany({
+          where: {
+            tenantId, toWardId: wardId, status: 'received',
+            drugBatchId: { in: [...new Set(unmatched.map((r) => r.drugBatchId))] },
+          },
+          select: { transferNumber: true, drugBatchId: true, quantityTransferred: true, receivedAt: true, dispatchedAt: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const billNo = new Map(((bills ?? []) as any[]).map((b) => [b.id as string, b.billNumber as string]));
+  const pool = [...((transfers ?? []) as any[])];
+  for (const r of rows) {
+    const fromReason = TRANSFER_REASON.exec(r.reason ?? '')?.[1];
+    if (fromReason) out.set(r.id, fromReason);
+    else if (r.billId && billNo.get(r.billId)) out.set(r.id, billNo.get(r.billId)!);
+    else if (r.movementType === 'received') {
+      const at = r.createdAt.getTime();
+      const i = pool.findIndex((t) => {
+        const when = (t.receivedAt ?? t.dispatchedAt) as Date | null;
+        return t.drugBatchId === r.drugBatchId && t.quantityTransferred === r.quantity && !!when &&
+          Math.abs(when.getTime() - at) <= TRANSFER_MATCH_MS;
+      });
+      // Each transfer explains one row.
+      if (i >= 0) out.set(r.id, pool.splice(i, 1)[0].transferNumber);
+    }
+  }
+  return (r) => out.get(r.id) ?? null;
 }
 
 /**
@@ -8264,6 +8387,17 @@ export async function processReturn(
             await tx.admission.update({
               where: { id: admission.id },
               data: { depositAmount: Number(admission.depositAmount) + refundDue },
+            });
+            // Gap item 283: the credit is advance the hospital now holds, so it
+            // gets a receipt and a voucher and appears in the advances register.
+            // Without one the register balance fell short of the deposit ledger.
+            const billing = await import('../billing/billing.service');
+            await billing.recordAdmissionDepositReceipt(tx, tenantId, userId, {
+              patientId: drugReturn.patientId,
+              admissionId: admission.id,
+              amount: refundDue,
+              notes: `Drug return ${drugReturn.returnNumber ?? ''} credited to advance`.replace('  ', ' '),
+              creditedNotCollected: true,
             });
           }
 

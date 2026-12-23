@@ -24,6 +24,7 @@ import {
 } from '../../shared/gst-profile';
 import { logger } from '../../config/logger';
 import { writeAudit } from '../../shared/audit';
+import { istDateStr, istDayStart } from '../../shared/date.utils';
 import {
   getGstinProviderInfo,
   verifyGstin,
@@ -424,6 +425,27 @@ export interface PatientVisitStatus {
   settings: RegistrationFeeSettings;
   /** What the booking screen should pre-tick. */
   suggestCharge: boolean;
+  /**
+   * The most recent encounter BEFORE TODAY (IST), and who saw them.
+   *
+   * `lastVisitAt` counts an appointment booked for today, so for a patient
+   * standing at the counter it reads "today". The front desk wants the visit
+   * before this one.
+   */
+  previousVisitAt: string | null;
+  previousVisitKind: 'appointment' | 'visit' | 'admission' | null;
+  previousVisitDoctor: string | null;
+}
+
+const DOCTOR_NAME_SELECT = {
+  select: { user: { select: { firstName: true, lastName: true } } },
+} as const;
+
+function doctorName(
+  doctor: { user?: { firstName?: string | null; lastName?: string | null } | null } | null | undefined,
+): string | null {
+  const name = [doctor?.user?.firstName, doctor?.user?.lastName].filter(Boolean).join(' ').trim();
+  return name ? `Dr. ${name}` : null;
 }
 
 /**
@@ -449,6 +471,13 @@ export async function getPatientVisitStatus(
   });
   if (!patient) throw AppError.notFound('Patient not found');
 
+  // "Before today" in IST. Visits and admissions are timestamps, so IST
+  // midnight works as is. appointment_date is a DATE column, and Prisma keeps
+  // only the UTC calendar day of a Date — IST midnight (18:30 UTC the day
+  // before) would read as yesterday and drop yesterday's appointments.
+  const todayStart = istDayStart();
+  const todayDate = new Date(`${istDateStr()}T00:00:00.000Z`);
+
   const [
     appointments,
     appointmentCount,
@@ -458,6 +487,9 @@ export async function getPatientVisitStatus(
     admissions,
     admissionCount,
     feeItem,
+    prevAppointment,
+    prevVisit,
+    prevAdmission,
   ] =
     await Promise.all([
       // Only appointments that have already happened can be a LAST VISIT. Left
@@ -518,7 +550,37 @@ export async function getPatientVisitStatus(
         orderBy: { createdAt: 'desc' },
         select: { createdAt: true },
       }),
+      // The visit before today — see previousVisitAt.
+      prisma.appointment.findFirst({
+        where: {
+          tenantId,
+          patientId,
+          status: { notIn: ['cancelled', 'no_show'] },
+          appointmentDate: { lt: todayDate },
+          ...(options.excludeAppointmentId ? { id: { not: options.excludeAppointmentId } } : {}),
+        },
+        orderBy: { appointmentDate: 'desc' },
+        select: { appointmentDate: true, doctor: DOCTOR_NAME_SELECT },
+      }),
+      prisma.visit.findFirst({
+        where: { tenantId, patientId, visitDate: { lt: todayStart } },
+        orderBy: { visitDate: 'desc' },
+        select: { visitDate: true, doctor: DOCTOR_NAME_SELECT },
+      }),
+      prisma.admission.findFirst({
+        where: { tenantId, patientId, admissionDate: { lt: todayStart } },
+        orderBy: { admissionDate: 'desc' },
+        select: { admissionDate: true, doctor: DOCTOR_NAME_SELECT },
+      }),
     ]);
+
+  const previous = [
+    prevAppointment?.appointmentDate && { at: prevAppointment.appointmentDate, kind: 'appointment' as const, doctor: prevAppointment.doctor },
+    prevVisit?.visitDate && { at: prevVisit.visitDate, kind: 'visit' as const, doctor: prevVisit.doctor },
+    prevAdmission?.admissionDate && { at: prevAdmission.admissionDate, kind: 'admission' as const, doctor: prevAdmission.doctor },
+  ]
+    .filter((p): p is NonNullable<typeof p> & object => !!p)
+    .sort((a, b) => b.at.getTime() - a.at.getTime())[0] ?? null;
 
   const candidates: Array<{ at: Date; kind: PatientVisitStatus['lastVisitKind'] }> = [];
   if (appointments[0]) candidates.push({ at: appointments[0].appointmentDate, kind: 'appointment' });
@@ -554,6 +616,9 @@ export async function getPatientVisitStatus(
       settings.amount > 0 &&
       isFirstVisit &&
       !(settings.oncePerPatient && registrationFeeCharged),
+    previousVisitAt: previous ? previous.at.toISOString() : null,
+    previousVisitKind: previous?.kind ?? null,
+    previousVisitDoctor: previous ? doctorName(previous.doctor) : null,
   };
 }
 

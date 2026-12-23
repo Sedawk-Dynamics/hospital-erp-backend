@@ -17,6 +17,7 @@ import {
   allergySchema,
 } from '../medical-history/medical-history.validation';
 import { updateProfileSchema } from './patient-portal.validation';
+import { otRequestIdParamSchema, recordOtConsentSchema } from '../compliance/compliance.validation';
 
 const router = Router();
 
@@ -546,6 +547,47 @@ router.get('/admissions/:id', async (req: AuthenticatedRequest, res: Response, n
       req.params.id as string,
     );
     sendResponse({ res, statusCode: 200, message: 'Hospitalization detail', data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Surgery consent: the surgeries waiting for a signature, one form, and signing.
+router.get('/ot-consents', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const data = await patientPortalService.getMySurgeryConsents(
+      req.user!.userId,
+      req.user!.email,
+      req.query.profileId as string | undefined,
+    );
+    sendResponse({ res, statusCode: 200, message: 'Surgery consents', data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/ot-consents/:id', validate(otRequestIdParamSchema), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const data = await patientPortalService.getMySurgeryConsent(
+      req.user!.userId,
+      req.user!.email,
+      req.params.id as string,
+    );
+    sendResponse({ res, statusCode: 200, message: 'Surgery consent', data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/ot-consents/:id', validate(recordOtConsentSchema), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const data = await patientPortalService.signMySurgeryConsent(
+      req.user!.userId,
+      req.user!.email,
+      req.params.id as string,
+      req.body,
+    );
+    sendResponse({ res, statusCode: 201, message: 'Consent saved', data });
   } catch (err) {
     next(err);
   }

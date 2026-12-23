@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { prisma } from '../../../../src/config/database';
-import { pickRateChangeReason, recordItemRateChange } from '../../../../src/modules/gst/gst-rate-log';
+import {
+  itemChangeFromAudit, itemChangeLogStart, pickRateChangeReason, recordItemRateChange, recordItemRateChanges,
+} from '../../../../src/modules/gst/gst-rate-log';
+import { seedDrugGstClassification } from '../../../../src/seeds/drug-gst-classification';
 import { updateFormularyItem } from '../../../../src/modules/pharmacy/pharmacy.service';
 import { updateServiceTariff } from '../../../../src/modules/billing/billing.service';
 
@@ -71,5 +74,79 @@ describe('save paths pass the typed reason into the audit row', () => {
     } as any);
 
     expect(await loggedReason()).toBe('Room rent above ₹5,000');
+  });
+});
+
+// Gap item 279: older changes recovered from the general audit log.
+describe('itemChangeFromAudit', () => {
+  const entry = (over: Record<string, unknown> = {}) => ({
+    tenantId: 't1', entityType: 'drug_formulary', entityId: 'd1', action: 'update', userId: 'u1',
+    createdAt: new Date('2026-10-02T05:00:00Z'),
+    oldValues: { drugName: 'R2 Syrup', taxPercent: 5, hsnCode: '3004', gstTreatment: 'taxable' },
+    newValues: { drugName: 'R2 Syrup', taxPercent: 18, hsnCode: '3004', gstTreatment: 'taxable' },
+    ...over,
+  });
+
+  it('recovers a drug rate change with its date and user', () => {
+    expect(itemChangeFromAudit(entry())).toMatchObject({
+      itemType: 'drug', itemId: 'd1', itemName: 'R2 Syrup', changedBy: 'u1', changedAt: new Date('2026-10-02T05:00:00Z'),
+      before: { rate: 5, code: '3004' }, after: { rate: 18, code: '3004' }, reason: 'Recovered from the audit log',
+    });
+  });
+
+  it('reads a service edit and a create', () => {
+    const r = itemChangeFromAudit(entry({
+      entityType: 'service_tariff', action: 'create', oldValues: null,
+      newValues: { serviceName: 'Facial', gstRatePercent: 18, sacCode: '999722', gstTreatment: 'taxable' },
+    }));
+    expect(r).toMatchObject({ itemType: 'service', itemName: 'Facial', before: null, after: { rate: 18, code: '999722', treatment: 'taxable' } });
+  });
+
+  it('ignores an edit that did not touch the GST fields, or touched only one side of them', () => {
+    expect(itemChangeFromAudit(entry({ newValues: { drugName: 'R2 Syrup', price: 120 } }))).toBeNull();
+    expect(itemChangeFromAudit(entry({ newValues: { taxPercent: 5 } }))).toBeNull();
+    expect(itemChangeFromAudit(entry({ entityType: 'patient' }))).toBeNull();
+    expect(itemChangeFromAudit(entry({ action: 'merge' }))).toBeNull();
+  });
+});
+
+describe('recordItemRateChanges and the log start', () => {
+  it('writes only the rows that changed', async () => {
+    (prisma.gstItemRateChange.createMany as any).mockResolvedValue({ count: 1 });
+    const same = { rate: 5, code: '3004', treatment: 'taxable' };
+    const n = await recordItemRateChanges([
+      { tenantId: 't1', itemType: 'drug', itemId: 'a', before: same, after: same, reason: 'x' },
+      { tenantId: 't1', itemType: 'drug', itemId: 'b', before: { ...same, code: null }, after: same, reason: 'x' },
+    ]);
+    expect(n).toBe(1);
+    expect((prisma.gstItemRateChange.createMany as any).mock.calls[0][0].data.map((d: any) => d.itemId)).toEqual(['b']);
+  });
+
+  it('says when the log starts', async () => {
+    (prisma.gstItemRateChange.findFirst as any).mockResolvedValue({ changedAt: new Date('2026-10-02T05:00:00Z') });
+    expect(await itemChangeLogStart('t1')).toEqual(new Date('2026-10-02T05:00:00Z'));
+  });
+});
+
+describe('the medicine GST classifier at start-up', () => {
+  it('logs each hospital drug it fills in', async () => {
+    const db: any = {
+      drugMaster: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+      drugFormulary: {
+        findMany: vi.fn()
+          .mockResolvedValueOnce([{ id: 'd1', tenantId: 't1', drugName: 'Paracetamol 500 mg Tablet', genericName: 'Paracetamol',
+            composition: 'Paracetamol 500 mg', hsnCode: null, taxPercent: null, gstTreatment: null, gstTreatmentSource: null }])
+          .mockResolvedValueOnce([]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    (prisma.gstItemRateChange.createMany as any).mockResolvedValue({ count: 1 });
+    await seedDrugGstClassification(db);
+    const rows = (prisma.gstItemRateChange.createMany as any).mock.calls.flatMap((c: any[]) => c[0].data);
+    expect(rows).toEqual([expect.objectContaining({
+      tenantId: 't1', itemType: 'drug', itemId: 'd1', previousCode: null, previousRate: null,
+      reason: 'Filled in by the medicine GST classifier (GST notification rules)',
+    })]);
+    expect(rows[0].newCode).toBeTruthy();
   });
 });

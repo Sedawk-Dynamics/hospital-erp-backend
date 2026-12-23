@@ -88,7 +88,18 @@ describe('usersWithRoles', () => {
     await expect(usersWithRoles(TENANT, ['front_desk', 'admin'])).resolves.toEqual(['u1', 'u2']);
     const where = vi.mocked(prisma.user.findMany).mock.calls[0][0]!.where as any;
     expect(where).toMatchObject({ tenantId: TENANT, isActive: true });
-    expect(where.userRoles.some.role.name.in).toEqual(['front_desk', 'admin']);
+    // The Hospital Manager runs the hospital with the admin: what is sent to
+    // the admin reaches them too.
+    expect(where.userRoles.some.role.name.in).toEqual(['front_desk', 'admin', 'hospital_manager']);
+  });
+
+  it('asks for the Hospital Manager only when the admin is asked for', async () => {
+    vi.mocked(prisma.user.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.tenantOwner.findMany).mockResolvedValue([] as never);
+
+    await usersWithRoles(TENANT, ['pharmacist', 'nurse']);
+    const where = vi.mocked(prisma.user.findMany).mock.calls[0][0]!.where as any;
+    expect(where.userRoles.some.role.name.in).toEqual(['pharmacist', 'nurse']);
   });
 
   // A hospital's own administrator is typically its OWNER, and an owner's

@@ -427,12 +427,13 @@ const TEMPLATES: TemplateSeed[] = [
     parameters: () => [
       num('Total Cholesterol', { unit: 'mg/dL', refLow: 100, refHigh: 200, decimals: 0 }),
       num('HDL Cholesterol', { unit: 'mg/dL', refLow: 40, refHigh: 60, decimals: 0, notes: 'Male >40, Female >50' }),
-      num('LDL Cholesterol', { unit: 'mg/dL', refLow: 0, refHigh: 100, decimals: 0 }),
+      // ADMIN-369: cut-offs, not intervals — upper limit only, so they print as "≤ 100", not "0–100".
+      num('LDL Cholesterol', { unit: 'mg/dL', refHigh: 100, decimals: 0 }),
       num('VLDL Cholesterol', { unit: 'mg/dL', refLow: 5, refHigh: 40, decimals: 0 }),
-      num('Triglycerides', { unit: 'mg/dL', refLow: 0, refHigh: 150, decimals: 0 }),
-      num('Non-HDL Cholesterol', { unit: 'mg/dL', refLow: 0, refHigh: 130, decimals: 0 }),
-      num('Total Cholesterol / HDL Ratio', { refLow: 0, refHigh: 5, decimals: 2 }),
-      num('LDL / HDL Ratio', { refLow: 0, refHigh: 3, decimals: 2 }),
+      num('Triglycerides', { unit: 'mg/dL', refHigh: 150, decimals: 0 }),
+      num('Non-HDL Cholesterol', { unit: 'mg/dL', refHigh: 130, decimals: 0 }),
+      num('Total Cholesterol / HDL Ratio', { refHigh: 5, decimals: 2 }),
+      num('LDL / HDL Ratio', { refHigh: 3, decimals: 2 }),
     ],
   },
 

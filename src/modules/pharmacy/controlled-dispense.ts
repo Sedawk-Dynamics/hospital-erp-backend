@@ -57,7 +57,7 @@ export async function assertWitnessIdentity(
   const roles = witness!.userRoles.map((r) => r.role.name);
   // super_admin and admin can always witness; otherwise the hospital's own list
   // decides who is authorised to.
-  const privileged = roles.some((r) => r === 'super_admin' || r === 'admin');
+  const privileged = roles.some((r) => r === 'super_admin' || r === 'admin' || r === 'hospital_manager');
   if (!privileged && !roles.some((r) => allowedRoles.includes(r))) {
     throw AppError.badRequest('That person is not authorised to witness a controlled-drug transaction.');
   }

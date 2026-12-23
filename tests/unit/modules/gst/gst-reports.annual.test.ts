@@ -142,4 +142,51 @@ describe('getGstr9Summary', () => {
     expect(r.monthlyCheck.agrees).toBe(true);
     expect(r.monthlyCheck.cgstSgstGap).toBe(0);
   });
+
+  // Gap item 312 (retest): lines issued before 20 Nov hold CGST a paisa above SGST.
+  describe('old lines with CGST and SGST one paisa apart', () => {
+    const ODD = { category: 'pharmacy', taxPercent: 5, taxableValue: 1.1, taxAmount: 0.05, cgstAmount: 0.03,
+      sgstAmount: 0.02, totalAmount: 1.15, gstTreatment: 'taxable', description: 'Old strip' };
+    const oddNote = () => note({
+      taxableValue: -1.1, cgstAmount: -0.03, sgstAmount: -0.02, taxAmount: -0.05, totalAmount: -1.15,
+      items: [{ taxPercent: 5, taxableValue: -1.1, cgstAmount: -0.03, sgstAmount: -0.02, igstAmount: 0,
+        cessAmount: 0, taxAmount: -0.05, description: 'Old strip', hsnSacCode: '3004', quantity: 1,
+        gstTreatment: 'taxable', billItem: null }],
+    });
+
+    it('shows equal heads in 4A and 4I, still ties to the months, and lists the lines', async () => {
+      seedBills([billWith([ODD, ODD, TAXED])]);
+      (prisma.creditNote.findMany as any).mockResolvedValue([oddNote()]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+
+      expect(row(r.tables.table4, '4A')).toMatchObject({ cgstAmount: 200.06, sgstAmount: 200.06 });
+      expect(row(r.tables.table4, '4I')).toMatchObject({ cgstAmount: -0.03, sgstAmount: -0.03 });
+      expect(r.monthlyCheck.cgstSgstGap).toBe(0);
+      // The months keep what the documents say; the paisa is its own figure.
+      expect(r.monthlyCheck.sumOfMonths).toMatchObject({ cgstAmount: 200.03, sgstAmount: 200.02 });
+      expect(r.monthlyCheck.roundingAdded).toMatchObject({ cgstAmount: 0, sgstAmount: 0.01 });
+      expect(r.monthlyCheck.difference).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+      expect(r.monthlyCheck.agrees).toBe(true);
+      expect(r.monthlyCheck.roundingLines.map((l) => [l.ref, l.documentNumber, l.sgstAdded])).toEqual([
+        ['4A', 'INV/2026-27/000001', 0.01], ['4A', 'INV/2026-27/000001', 0.01], ['4I', 'CN/1', -0.01],
+      ]);
+      expect(r.tables.table9.taxPayable).toMatchObject({ cgstAmount: 200.03, sgstAmount: 200.03, taxAmount: 400.06 });
+    });
+
+    it('puts a registered buyer’s line in 4B, and nets to nothing when the whole sale is credited', async () => {
+      seedBills([billWith([ODD], { recipientGstin: '27AAPFU0939F1ZV' })]);
+      (prisma.creditNote.findMany as any).mockResolvedValue([oddNote()]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+      expect(row(r.tables.table4, '4B')).toMatchObject({ cgstAmount: 0.03, sgstAmount: 0.03 });
+      expect(r.monthlyCheck.annual).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+      expect(r.monthlyCheck.roundingAdded).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+    });
+
+    it('never hides a difference that is not rounding', async () => {
+      seedBills([billWith([{ ...TAXED, cgstAmount: 220, sgstAmount: 180 }])]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+      expect(r.monthlyCheck.cgstSgstGap).toBe(40);
+      expect(r.monthlyCheck.roundingLines).toEqual([]);
+    });
+  });
 });
