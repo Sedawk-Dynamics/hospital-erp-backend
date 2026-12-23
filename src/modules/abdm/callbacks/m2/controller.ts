@@ -61,7 +61,8 @@ export const linkInit=async(req:Request,res:Response,next:NextFunction)=>{
 
 export const linkConfirm=async(req:Request,res:Response,next:NextFunction)=>{
     try {
-        const result=await service.linkConfirm(req.body);
+        const requestId=req.headers['request-id'] ;
+        const result=await service.linkConfirm(req.body,requestId as string);
         sendResponse({res,statusCode:200,message:"Link confirm acknowledged",data:result});
     } catch (error) {
         next(error)

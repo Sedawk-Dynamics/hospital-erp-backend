@@ -4,8 +4,10 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 import { patientCarecontext } from "../../m2/service";
 import { buildPatientCareContexts } from "../../m2/util/careContextBuilder";
-import { patientLinkCarecontext } from "../../m2/service";
-import { randomUUID } from "crypto";
+import { patientLinkCarecontext, patientLinkCarecontextOnconfirm } from "../../m2/service";
+import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
+import { randomUUID, verify } from "crypto";
+import { verifyLinkOtp } from "../../m2/otp";
 
 type OnGenerateTokenBody = {
   abhaAddress?: string;
@@ -227,7 +229,23 @@ export const linkInit=async(data:LinkInitBody,requestId:string)=>{
     return logAndAck("m2 link-care-context-init",data)
 }
 
-export const linkConfirm=async(data:LinkConfirmBody)=>{
+export const linkConfirm=async(data:LinkConfirmBody,requestId:string)=>{
+  const token =data.confirmation?.token;
+  const linkReferenceNumber=data.confirmation?.linkRefNumber;
+
+  if(linkReferenceNumber && token){
+    const otp=verifyLinkOtp(linkReferenceNumber,token);
+    if(otp){
+      const row=await prisma.abdmUserCareContextLink.findFirst({where:{linkRefNumber:linkReferenceNumber}});
+      if(row?.transactionId && row.careContexts){
+        await patientLinkCarecontextOnconfirm({
+          transactionId:row.transactionId,
+          patient:row.careContexts as patientLinkCarecontextOnconfirmType["patient"],
+          requestId,
+        });
+      }
+    }
+  }
     return logAndAck("m2 link-care-context-confirm",data)
 }
 
