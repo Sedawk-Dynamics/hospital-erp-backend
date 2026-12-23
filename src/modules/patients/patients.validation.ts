@@ -162,8 +162,6 @@ export const updatePatientSchema = z.object({
     referredBy: z.string().max(200).optional().nullable(),
     notes: z.string().max(2000).optional().nullable(),
     abhaNumber: z.string().max(20).optional().nullable(),
-    idProofType: z.string().max(50).optional().nullable(),
-    idProofNumber: z.string().max(100).optional().nullable(),
     isActive: z.boolean().optional(),
   }).superRefine(checkIdentityNumbers),
   params: z.object({
