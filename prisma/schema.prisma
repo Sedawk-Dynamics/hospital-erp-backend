@@ -169,11 +169,12 @@ enum DocumentType {
 }
 
 enum ConsentType {
-  treatment    @map("treatment")
-  surgical     @map("surgical")
-  data_sharing @map("data_sharing")
-  research     @map("research")
-  general      @map("general")
+  treatment     @map("treatment")
+  surgical      @map("surgical")
+  data_sharing  @map("data_sharing")
+  research      @map("research")
+  general       @map("general")
+  abha_consent  @map("abha_consent")
 }
 
 enum ConsentStatus {
@@ -2791,6 +2792,7 @@ model PatientConsent {
   title        String        @db.VarChar(255)
   description  String?
   status       ConsentStatus @default(pending)
+  version      String?       @map("version") @db.VarChar(10)
   givenAt      DateTime?     @map("given_at")
   revokedAt    DateTime?     @map("revoked_at")
   signatureUrl String?       @map("signature_url")

@@ -109,6 +109,11 @@ export const createPatientSchema = z.object({
     referredBy: z.string().max(200).optional(),
     notes: z.string().max(2000).optional(),
     abhaNumber: z.string().max(20).optional(),
+    abhaAddress: z.string().max(100).optional(),
+    // ABHA enrollment consent recorded in the Link-ABHA flow (ABDM v1.4).
+    abhaConsent: z
+      .object({ version: z.string().max(10), agreedAt: z.string() })
+      .optional(),
     consent: registrationConsentSchema.optional(),
     insurance: registrationInsuranceSchema.optional(),
     // Link this profile to an account-holder User. If omitted the patient is standalone.

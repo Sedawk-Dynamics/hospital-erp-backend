@@ -727,6 +727,8 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
     referredBy: data.referredBy,
     notes: data.notes,
     abhaNumber: storeAbha ? abhaNumber : undefined,
+    abhaAddress: data.abhaAddress?.trim() || undefined,
+    ...(data.abhaAddress?.trim() ? { abhaLinked: true, abhaLinkedAt: new Date() } : {}),
     idProofType,
     idProofNumber,
     isActive: true,
@@ -751,6 +753,20 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
           description: consentDescription(data.consent),
           status: 'given',
           givenAt: new Date(),
+        },
+      });
+    }
+
+    // ABHA enrollment consent recorded in the Link-ABHA flow (ABDM v1.4).
+    if (data.abhaConsent) {
+      await tx.patientConsent.create({
+        data: {
+          patientId: row.id,
+          consentType: 'abha_consent',
+          title: 'ABHA Enrollment Consent',
+          version: data.abhaConsent.version,
+          status: 'given',
+          givenAt: new Date(data.abhaConsent.agreedAt),
         },
       });
     }
