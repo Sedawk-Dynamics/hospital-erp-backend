@@ -56,3 +56,6 @@ m2Routes.post('/health-information/notify',
     validate(healthInformationTransferSchema),
     controller.healthInformationTransferNotify
 )
+
+
+m2Routes.get('/linkable-records/:patientId',authenticate,requirePermission('patients',"create"),controller.fetchPatientsRecords);

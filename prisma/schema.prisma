@@ -2364,6 +2364,7 @@ model Patient {
   abdmHipCareContextLinks   AbdmHipCareContextLink[]
   AbdmUserCareContextLink   AbdmUserCareContextLink[]
   AbdmHipConsent            AbdmHipConsent[]
+  abdmCareContexts          AbdmCareContext[]
   appointments              Appointment[]
   queueTokens               QueueToken[]
   visits                    Visit[]
@@ -10087,4 +10088,27 @@ model AbdmHipDataPush {
   consent AbdmHipConsent? @relation(fields: [consentId], references: [consentId])
 
   @@map("abdm_hip_data_push")
+}
+
+
+
+model AbdmCareContext {
+  id                   String    @id @default(uuid())
+  patientId            String    @map("patient_id")
+  abhaAddress          String    @map("abha_address")
+  careContextReference String    @map("care_context_reference") // the record's id (visit/discharge/bill…)
+  hiType               String    @map("hi_type")                // OPConsultation, Prescription, Invoice…
+  display              String?                                   // human label shown in PHR
+  linkMode             String    @default("HIP")   @map("link_mode")   // HIP | USER
+  status               String    @default("LINKED")              // LINKED | NOTIFIED | FAILED
+  linkedAt             DateTime  @map("linked_at")
+  notifiedAt           DateTime? @map("notified_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  patient Patient @relation(fields: [patientId], references: [id])
+
+  @@unique([patientId, careContextReference, hiType])
+  @@index([abhaAddress])
+  @@map("abdm_care_context")
 }

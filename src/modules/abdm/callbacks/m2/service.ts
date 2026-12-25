@@ -141,6 +141,34 @@ export const onCarecontext=async(data:OnCarecontextBody)=>{
         where:{requestId},
         data:{status}
       })
+
+      // On a successful link, index each care context into the flat table
+      // (source of truth for "what's linked"). JSON on the link row stays as audit.
+      if(status==="LINKED"){
+        const link=await prisma.abdmHipCareContextLink.findFirst({ where:{requestId} });
+        if(link){
+          let patientId=link.patientId;
+          if(!patientId && link.abhaAddress){
+            const p=await prisma.patient.findFirst({ where:{ abhaAddress: link.abhaAddress }, select:{ id:true } });
+            patientId=p?.id ?? null;
+          }
+          const groups=(link.careContexts as any[]) ?? [];
+          if(patientId){
+            for(const g of groups){
+              const hiType=g?.hiType as string|undefined;
+              for(const cc of (g?.careContexts ?? [])){
+                const ref=cc?.referenceNumber as string|undefined;
+                if(!hiType || !ref) continue;
+                await prisma.abdmCareContext.upsert({
+                  where:{ patientId_careContextReference_hiType:{ patientId, careContextReference:ref, hiType } },
+                  create:{ patientId, abhaAddress:link.abhaAddress, careContextReference:ref, hiType, display:cc?.display ?? null, linkMode:"HIP", status:"LINKED", linkedAt:new Date() },
+                  update:{ status:"LINKED", linkedAt:new Date() },
+                });
+              }
+            }
+          }
+        }
+      }
     }
     return logAndAck("m2 on-link-carecontext",data)
 }

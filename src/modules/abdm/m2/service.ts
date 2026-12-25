@@ -10,6 +10,7 @@ import { sendLinkOtp } from "./otp";
 import { getToken } from "../core/gateway-token";
 import { bundleBuilders } from "../fhir";
 import { encryptBundle } from "../fidelius/encryption";
+import { buildPatientCareContexts } from "./util/careContextBuilder";
 
 // TODO (loader): map a care context + hiType to the right builder's input by
 // reading the patient's records from our DB. Stub until the loaders are built.
@@ -63,7 +64,13 @@ export const generateToken = async (data: generateTokenType) => {
 export const linkCarecontext = async (data: linkCarecontextType) => {
     const requestId = randomUUID();
     const abhaAddress = data.abhaAddress;
-    const linkToken = data.linkToken;
+    // The link token arrives server-to-server via the generate-token callback and is
+    // stored in abdm_hip_link_token; look up the latest for this patient (never trust the client).
+    const tokenRow = abhaAddress
+        ? await prisma.abdmHipLinkToken.findFirst({ where: { abhaAddress }, orderBy: { createdAt: "desc" } })
+        : null;
+    const linkToken = tokenRow?.linkToken;
+    if (!linkToken) throw new Error(`No link token found for ${abhaAddress}. Generate a token first.`);
     try {
         const res = await abdmRequest({
             method: "POST",
@@ -72,7 +79,7 @@ export const linkCarecontext = async (data: linkCarecontextType) => {
                 "X-CM-ID": "sbx",
                 "REQUEST-ID": requestId,
                 "X-HIP-ID": data.hipId,
-                "X-LINK-TOKEN": data.linkToken
+                "X-LINK-TOKEN": linkToken
             },
             data: {
                 abhaNumber: data.abhaNumber,
@@ -459,7 +466,40 @@ export const pushHealthInformation = async (transactionId: string) => {
     return { transactionId, sessionStatus };
 }
 
+// Build the patient's linkable care contexts (references only) and tag each
+// as already-linked by joining against the flat abdm_care_context table.
+export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
+    const patient = await prisma.patient.findFirst({ where: { id: patientId, tenantId } });
+    if (!patient) throw new AppError('Patient not found', 404);
 
+    const groups = await buildPatientCareContexts(patientId);
+    
+    const linkedRows = await prisma.abdmCareContext.findMany({
+        where: { patientId },
+        select: { careContextReference: true, hiType: true },
+    });
+    const linkedSet = new Set(linkedRows.map(r => `${r.hiType}::${r.careContextReference}`));
+
+    // Annotate every care context with isLinked; keep the grouped-by-hiType shape.
+    const records = groups.map(g => {
+        const careContexts = g.careContexts.map(cc => ({
+            ...cc,
+            isLinked: linkedSet.has(`${g.hiType}::${cc.referenceNumber}`),
+        }));
+        const linkedCount = careContexts.filter(c => c.isLinked).length;
+        return {
+            hiType: g.hiType,
+            display: g.display,
+            referenceNumber: g.referenceNumber,
+            count: g.count,
+            linkedCount,
+            status: linkedCount === 0 ? "NEW" : linkedCount === careContexts.length ? "LINKED" : "PARTIAL",
+            careContexts,
+        };
+    });
+
+    return { patientId, records };
+}
 
 
 

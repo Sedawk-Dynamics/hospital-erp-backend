@@ -36,7 +36,7 @@ export const linkCarecontextSchema = z.object({
             count: z.number(),
         })).min(1),
         hipId: z.string(),                     // → X-HIP-ID
-        linkToken: z.string(),                 // → X-LINK-TOKEN (from on-generate-token)
+        linkToken: z.string().optional(),      // looked up server-side from abdm_hip_link_token
     }).refine(d => d.abhaNumber !== undefined || !!d.abhaAddress, {
         message: 'Either abhaNumber or abhaAddress is required',
     }),

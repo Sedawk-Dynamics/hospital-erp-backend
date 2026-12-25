@@ -69,3 +69,14 @@ export const healthInformationTransferNotify=async(req:AuthenticatedRequest,res:
         next(error)
     }
 }
+
+export const fetchPatientsRecords=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const tenantId=req.user?.tenantId as string;
+        const patientId=req.params.patientId as string;
+        const result=await service.fetchPatientsRecords(tenantId,patientId);
+        sendResponse({res,statusCode:200,message:"Patients Records fetched successfully",data:result});
+    } catch (error) {
+        next(error)
+    }
+}
