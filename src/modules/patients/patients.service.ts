@@ -734,9 +734,6 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
     isActive: true,
   };
 
-  // The patient, their consent and their insurance card are one registration:
-  // all saved or none, so a bad policy cannot leave a patient without the
-  // consent the desk just recorded.
   const patient = await prisma.$transaction(async (tx) => {
     const row = platformSelf
       ? await tx.patient.update({ where: { id: platformSelf.id }, data: { tenantId, mrn, ...details } })

@@ -2312,7 +2312,7 @@ model Patient {
   referredBy         String?             @map("referred_by") @db.VarChar(200)
   notes              String?
   abhaNumber         String?             @unique @map("abha_number") @db.VarChar(20)
-  abhaAddress        String?             @map("abha_address") @db.VarChar(100)
+  abhaAddress        String?              @map("abha_address") @db.VarChar(100)
   abhaLinked         Boolean             @default(false) @map("abha_linked")
   abhaLinkedAt       DateTime?           @map("abha_linked_at")
   kycVerified        Boolean             @default(false) @map("kyc_verified")

@@ -46,8 +46,6 @@ m2Routes.post('/consent/request/hip/on-notify',
 )
 
 m2Routes.post('/health-information/hip/on-request',
-    authenticate,
-    requirePermission("patients","create"),
     validate(consentReqRecievedSchema),
     controller.consentRequestReceivedNotify
 )

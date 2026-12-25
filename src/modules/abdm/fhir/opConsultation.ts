@@ -7,8 +7,6 @@ import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
-
-// ---- inputs (dynamic) ----
 type Coded = { text: string; snomedCode?: string; snomedDisplay?: string };
 
 export type OPConsultationInput = {
