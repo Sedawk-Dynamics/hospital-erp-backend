@@ -26,6 +26,19 @@ const loadCareContextRecords = async (
 
 export const generateToken = async (data: generateTokenType) => {
     const requestId = randomUUID();
+
+
+    if (data.abhaAddress) {
+        const sixMonthsAgo = new Date(Date.now() - 1000 * 60 * 60 * 24 * 180);
+        const existing = await prisma.abdmHipLinkToken.findFirst({
+            where: { abhaAddress: data.abhaAddress, linkToken: { not: null }, createdAt: { gte: sixMonthsAgo } },
+            orderBy: { createdAt: "desc" },
+        });
+        if (existing?.linkToken) {
+            return { reused: true, message: "Existing link token reused" };
+        }
+    }
+
     try {
         const res = await abdmRequest({
             method: "POST",
@@ -473,7 +486,7 @@ export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
     if (!patient) throw new AppError('Patient not found', 404);
 
     const groups = await buildPatientCareContexts(patientId);
-    
+
     const linkedRows = await prisma.abdmCareContext.findMany({
         where: { patientId },
         select: { careContextReference: true, hiType: true },
