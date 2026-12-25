@@ -49,7 +49,8 @@ export const buildPatientCareContexts = async (
             count: records.length,
             careContexts: records.map((r) => ({
                 referenceNumber: r.id,
-                display: `${label} ${r.createdAt.toISOString().slice(0, 10)}`,
+                // date + time + short id suffix, so records on the same day are distinguishable
+                display: `${label} ${r.createdAt.toISOString().slice(0, 16).replace("T", " ")} #${r.id.slice(0, 6)}`,
             })),
         });
     };
