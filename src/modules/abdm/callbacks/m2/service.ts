@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 import { patientCarecontext } from "../../m2/service";
 import { buildPatientCareContexts } from "../../m2/util/careContextBuilder";
-import { patientLinkCarecontext, patientLinkCarecontextOnconfirm } from "../../m2/service";
+import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
 import { randomUUID, verify } from "crypto";
 import { verifyLinkOtp } from "../../m2/otp";
@@ -147,11 +147,13 @@ export const onCarecontext=async(data:OnCarecontextBody)=>{
       if(status==="LINKED"){
         const link=await prisma.abdmHipCareContextLink.findFirst({ where:{requestId} });
         if(link){
-          let patientId=link.patientId;
-          if(!patientId && link.abhaAddress){
-            const p=await prisma.patient.findFirst({ where:{ abhaAddress: link.abhaAddress }, select:{ id:true } });
-            patientId=p?.id ?? null;
+          let patient = link.patientId
+            ? await prisma.patient.findFirst({ where:{ id: link.patientId }, select:{ id:true, phone:true } })
+            : null;
+          if(!patient && link.abhaAddress){
+            patient = await prisma.patient.findFirst({ where:{ abhaAddress: link.abhaAddress }, select:{ id:true, phone:true } });
           }
+          const patientId = patient?.id ?? null;
           const groups=(link.careContexts as any[]) ?? [];
           if(patientId){
             for(const g of groups){
@@ -166,6 +168,17 @@ export const onCarecontext=async(data:OnCarecontextBody)=>{
                 });
               }
             }
+          }
+
+          // Notify the patient by SMS that records were linked (fire-and-forget).
+          const phone = patient?.phone?.replace(/\D/g, "").slice(-10);
+          if(phone && phone.length===10){
+            void linkCarecontextSms({
+              phone,
+              hipId: link.hipId,
+              hipName: process.env.ABDM_HIP_NAME ?? "Hospital",
+              abhaAddress: link.abhaAddress,
+            }).catch(() => { /* non-fatal: SMS is best-effort */ });
           }
         }
       }
