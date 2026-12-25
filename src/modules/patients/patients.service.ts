@@ -1005,6 +1005,8 @@ export async function findAll(tenantId: string, query: SearchPatientsQuery) {
     bloodGroup: true,
     phone: true,
     email: true,
+    abhaNumber: true,
+    abhaAddress: true,
     city: true,
     photoUrl: true,
     isActive: true,
