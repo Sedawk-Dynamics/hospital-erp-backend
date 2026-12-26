@@ -3,7 +3,7 @@ import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
 import { patientCarecontext } from "../../m2/service";
-import { buildPatientCareContexts } from "../../m2/util/careContextBuilder";
+import { buildPatientCareContexts, toLinkEntries } from "../../m2/util/careContextBuilder";
 import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
 import { randomUUID, verify } from "crypto";
@@ -230,8 +230,10 @@ export const discover = async (data: DiscoverBody, requestId: string, hipId: str
 
   // auto-reply on-discover with the patient's care contexts (references only)
   if (transactionId && requestId && hipId && patientId) {
-    const careContexts = await buildPatientCareContexts(patientId);
-    if (careContexts.length) {
+    const encounters = await buildPatientCareContexts(patientId);
+    const patientName = [patient?.firstName, patient?.lastName].filter(Boolean).join(" ") || patientId;
+    const entries = toLinkEntries(patientId, patientName, encounters);
+    if (entries.length) {
       // how the patient was identified (echo ABDM's verified identifier types, default MOBILE)
       const matchedBy = (data.patient?.verifiedIdentifiers ?? [])
         .map(i => i.type)
@@ -241,7 +243,7 @@ export const discover = async (data: DiscoverBody, requestId: string, hipId: str
         requestId,
         hiuId: hipId,                      // X-HIU-ID = the searched facility (from X-HIP-ID header)
         matchedBy: matchedBy.length ? matchedBy : ["MOBILE"],
-        patient: careContexts,
+        patient: entries,
       });
     }
   }
@@ -283,17 +285,17 @@ export const linkConfirm = async (data: LinkConfirmBody, requestId: string) => {
     if (otp) {
       const row = await prisma.abdmUserCareContextLink.findFirst({ where: { linkRefNumber: linkReferenceNumber } });
       if (row?.transactionId && row.patientId) {
-        // rebuild from our builder (always has `display`), filtered to the chosen references
+        // the chosen encounter references (from the subset stored at link-init)
         const chosenRefs = new Set<string>();
         for (const p of ((row.careContexts ?? []) as any[])) {
           for (const c of (p?.careContexts ?? [])) if (c?.referenceNumber) chosenRefs.add(c.referenceNumber);
         }
-        const built = await buildPatientCareContexts(row.patientId);
-        const patient = (chosenRefs.size
-          ? built.map(p => ({ ...p, careContexts: p.careContexts.filter(c => chosenRefs.has(c.referenceNumber)) }))
-            .filter(p => p.careContexts.length)
-            .map(p => ({ ...p, count: p.careContexts.length }))
-          : built);
+        // rebuild the encounters, keep only the chosen ones, then shape for ABDM
+        const encounters = await buildPatientCareContexts(row.patientId);
+        const chosen = chosenRefs.size ? encounters.filter(e => chosenRefs.has(e.referenceNumber)) : encounters;
+        const pt = await prisma.patient.findFirst({ where: { id: row.patientId }, select: { firstName: true, lastName: true } });
+        const patientName = [pt?.firstName, pt?.lastName].filter(Boolean).join(" ") || row.patientId;
+        const patient = toLinkEntries(row.patientId, patientName, chosen);
         if (patient.length) {
           await patientLinkCarecontextOnconfirm({
             transactionId: row.transactionId,

@@ -18,6 +18,35 @@ export type PatientCareContext = {
     includes: HiType[];        // all content types in the encounter (display only, for the UI)
 };
 
+// ABDM link/discover/confirm shape: one entry per hiType, each listing the
+// encounters (care contexts) of that type. Converts the encounter list above.
+export type LinkEntry = {
+    referenceNumber: string;   // patient identifier at the HIP
+    display: string;           // patient name
+    hiType: HiType;
+    count: number;
+    careContexts: { referenceNumber: string; display: string }[];
+};
+
+export const toLinkEntries = (
+    patientRef: string,
+    patientName: string,
+    encounters: PatientCareContext[],
+): LinkEntry[] => {
+    const byType = new Map<HiType, PatientCareContext[]>();
+    for (const e of encounters) {
+        if (!byType.has(e.hiType)) byType.set(e.hiType, []);
+        byType.get(e.hiType)!.push(e);
+    }
+    return [...byType.entries()].map(([hiType, encs]) => ({
+        referenceNumber: patientRef,
+        display: patientName || patientRef,
+        hiType,
+        count: encs.length,
+        careContexts: encs.map((e) => ({ referenceNumber: e.referenceNumber, display: e.display })),
+    }));
+};
+
 export const buildPatientCareContexts = async (
     patientId: string
 ): Promise<PatientCareContext[]> => {
