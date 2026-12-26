@@ -55,7 +55,7 @@ export const buildPatientCareContexts = async (
 
     const [prescriptions, visits, bills, labOrders, imagingRequests, discharges, vitals, admissions] = await Promise.all([
         prisma.prescription.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
-        prisma.visit.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
+        prisma.visit.findMany({ where: { patientId }, select: { id: true, appointmentId: true, createdAt: true } }),
         prisma.bill.findMany({ where: { patientId }, select: { id: true, visitId: true, admissionId: true, createdAt: true } }),
         prisma.labOrder.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
         prisma.imagingRequest.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
@@ -66,6 +66,26 @@ export const buildPatientCareContexts = async (
 
     const visitToAdmission = new Map<string, string>();
     for (const a of admissions) visitToAdmission.set(a.visitId, a.id);
+
+    // Map an appointment to the visit opened from it, so a booking invoice (raised on
+    // the appointment, visit_id still null) can fold into that visit's care context.
+    const appointmentToVisit = new Map<string, string>();
+    for (const v of visits) if (v.appointmentId) appointmentToVisit.set(v.appointmentId, v.id);
+
+    // For bills with no visit/admission, find their appointment via bill_items
+    // (referenceType = 'appointment') → resolve to the visit.
+    const noEncounterBillIds = bills.filter((b) => !b.visitId && !b.admissionId).map((b) => b.id);
+    const billToVisit = new Map<string, string>();
+    if (noEncounterBillIds.length) {
+        const items = await prisma.billItem.findMany({
+            where: { billId: { in: noEncounterBillIds }, referenceType: "appointment", referenceId: { not: null } },
+            select: { billId: true, referenceId: true },
+        });
+        for (const it of items) {
+            const visitId = it.referenceId ? appointmentToVisit.get(it.referenceId) : undefined;
+            if (visitId) billToVisit.set(it.billId, visitId);
+        }
+    }
 
     type Group = { key: string; date: Date; hiType: HiType; label: string; includes: Set<HiType> };
     const groups = new Map<string, Group>();
@@ -96,7 +116,8 @@ export const buildPatientCareContexts = async (
     }
 
     for (const b of bills) {
-        if (b.visitId) addByVisit(b.visitId, b.createdAt, "Invoice");
+        const resolvedVisit = b.visitId ?? billToVisit.get(b.id);   // booking bill → its visit
+        if (resolvedVisit) addByVisit(resolvedVisit, b.createdAt, "Invoice");
         else if (b.admissionId) add(b.admissionId, b.createdAt, "DischargeSummary", "IPD records", "Invoice");
         else add(b.id, b.createdAt, "Invoice", "Invoice", "Invoice");
     }
