@@ -479,40 +479,27 @@ export const pushHealthInformation = async (transactionId: string) => {
     return { transactionId, sessionStatus };
 }
 
-// Build the patient's linkable care contexts (references only) and tag each
-// as already-linked by joining against the flat abdm_care_context table.
+
 export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
     const patient = await prisma.patient.findFirst({ where: { id: patientId, tenantId } });
     if (!patient) throw new AppError('Patient not found', 404);
 
-    const groups = await buildPatientCareContexts(patientId);
+    const careContext = await buildPatientCareContexts(patientId);
+    const Ids=careContext.map((a)=>a.referenceNumber);
 
-    const linkedRows = await prisma.abdmCareContext.findMany({
-        where: { patientId },
-        select: { careContextReference: true, hiType: true },
-    });
-    const linkedSet = new Set(linkedRows.map(r => `${r.hiType}::${r.careContextReference}`));
+    const islinked=await prisma.abdmCareContext.findMany({
+        where:{patientId,careContextReference:{in:Ids}},
+        select:{careContextReference:true,abhaAddress:true,patientId:true}
+    })
 
-    // Annotate every care context with isLinked; keep the grouped-by-hiType shape.
-    const records = groups.map(g => {
-        const careContexts = g.careContexts.map(cc => ({
-            ...cc,
-            isLinked: linkedSet.has(`${g.hiType}::${cc.referenceNumber}`),
-        }));
-        const linkedCount = careContexts.filter(c => c.isLinked).length;
-        return {
-            hiType: g.hiType,
-            display: g.display,
-            referenceNumber: g.referenceNumber,
-            count: g.count,
-            linkedCount,
-            status: linkedCount === 0 ? "NEW" : linkedCount === careContexts.length ? "LINKED" : "PARTIAL",
-            careContexts,
-        };
-    });
-
-    return { patientId, records };
+    const linkedSet = new Set(islinked.map((r) => r.careContextReference));
+    return careContext.map((c) => ({
+    ...c,
+    isLinked: linkedSet.has(c.referenceNumber),
+}));
 }
+
+
 
 
 

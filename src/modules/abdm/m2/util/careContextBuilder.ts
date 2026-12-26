@@ -1,17 +1,6 @@
 import { prisma } from "../../../../config/database";
 
-// One care context = a pointer (reference) to a patient's record, NOT the data itself.
-// The data is only built + pushed later in M3 when an HIU requests it.
-export type CareContext = {
-    referenceNumber: string;   // the record's id — resolve to real data in M3
-    display: string;
-};
-
-export type PatientCareContext = {
-    referenceNumber: string;   // patient MRN (HIP's own patient id)
-    display: string;           // patient name
-    careContexts: CareContext[];
-    hiType:
+export type HiType =
     | "Prescription"
     | "OPConsultation"
     | "Invoice"
@@ -20,60 +9,74 @@ export type PatientCareContext = {
     | "WellnessRecord"
     | "ImmunizationRecord"
     | "HealthDocumentRecord";
-    count: number;
+
+export type PatientCareContext = {
+    referenceNumber: string;   // the encounter id (visit or admission)
+    display: string;           // non-clinical label, e.g. "OPD records 2026-12-26"
+    date: Date;                // earliest record date in the encounter
+    hiType: HiType;            // representative type sent to ABDM (one per encounter)
+    includes: HiType[];        // all content types in the encounter (display only, for the UI)
 };
 
-// Build the care-context list for a patient from their actual records in the EMR.
-// Each record type the patient has becomes one entry with its hiType.
 export const buildPatientCareContexts = async (
     patientId: string
 ): Promise<PatientCareContext[]> => {
     const patient = await prisma.patient.findUnique({ where: { id: patientId } });
     if (!patient) return [];
 
-    const patientRef = patient.id;   // HIP's internal patient id (stable)
-    const name = [patient.firstName, patient.lastName].filter(Boolean).join(" ") || patientRef;
-
-    const out: PatientCareContext[] = [];
-
-    const add = (
-        hiType: PatientCareContext["hiType"],
-        label: string,
-        records: { id: string; createdAt: Date }[]
-    ) => {
-        if (!records.length) return;
-        out.push({
-            referenceNumber: patientRef,
-            display: name,
-            hiType,
-            count: records.length,
-            careContexts: records.map((r) => ({
-                referenceNumber: r.id,
-                // date + short id suffix (safe chars only), so records on the same day are distinguishable
-                display: `${label} ${r.createdAt.toISOString().slice(0, 10)} ${r.id.slice(0, 6)}`,
-            })),
-        });
-    };
-
-    const [prescriptions, visits, bills, labs, discharges, vitals] = await Promise.all([
-        prisma.prescription.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
+    const [prescriptions, visits, bills, labOrders, imagingRequests, discharges, vitals, admissions] = await Promise.all([
+        prisma.prescription.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
         prisma.visit.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
-        prisma.bill.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
-        prisma.labReport.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
-        prisma.dischargeSummary.findMany({ where: { patientId }, select: { id: true, createdAt: true } }),
-        prisma.vital.findMany({ where: { patientId }, select: { id: true, recordedAt: true } }),
+        prisma.bill.findMany({ where: { patientId }, select: { id: true, visitId: true, admissionId: true, createdAt: true } }),
+        prisma.labOrder.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
+        prisma.imagingRequest.findMany({ where: { patientId }, select: { visitId: true, createdAt: true } }),
+        prisma.dischargeSummary.findMany({ where: { patientId }, select: { visitId: true, admissionId: true, createdAt: true } }),
+        prisma.vital.findMany({ where: { patientId }, select: { visitId: true, recordedAt: true } }),
+        prisma.admission.findMany({ where: { patientId }, select: { id: true, visitId: true, admissionDate: true } }),
     ]);
 
-    add("Prescription", "Prescription", prescriptions);
-    add("OPConsultation", "OP Consultation", visits);
-    add("Invoice", "Invoice", bills);
-    add("DiagnosticReport", "Lab Report", labs);
-    add("DischargeSummary", "Discharge Summary", discharges);
-    add("WellnessRecord", "Wellness Record", vitals.map(v => ({ id: v.id, createdAt: v.recordedAt })));
+    const visitToAdmission = new Map<string, string>();
+    for (const a of admissions) visitToAdmission.set(a.visitId, a.id);
 
-    // TODO: add when these tables exist in the HIMS:
-    //   add("ImmunizationRecord", "Immunization", immunizations);
-    //   add("HealthDocumentRecord", "Document", healthDocuments);
+    type Group = { key: string; date: Date; hiType: HiType; label: string; includes: Set<HiType> };
+    const groups = new Map<string, Group>();
 
-    return out;
+    const add = (key: string, date: Date, hiType: HiType, label: string, content: HiType) => {
+        if (!groups.has(key)) groups.set(key, { key, date, hiType, label, includes: new Set<HiType>() });
+        const g = groups.get(key)!;
+        if (date < g.date) g.date = date;    // keep the earliest date
+        g.includes.add(content);             // track every content type (display only)
+    };
+
+    const addByVisit = (visitId: string, date: Date, content: HiType) => {
+        const admissionId = visitToAdmission.get(visitId);
+        if (admissionId) add(admissionId, date, "DischargeSummary", "IPD records", content);
+        else add(visitId, date, "OPConsultation", "OPD records", content);
+    };
+
+    for (const v of visits) addByVisit(v.id, v.createdAt, "OPConsultation");
+    for (const p of prescriptions) addByVisit(p.visitId, p.createdAt, "Prescription");
+    for (const v of vitals) addByVisit(v.visitId, v.recordedAt, "WellnessRecord");
+    for (const l of labOrders) addByVisit(l.visitId, l.createdAt, "DiagnosticReport");
+    for (const r of imagingRequests) addByVisit(r.visitId, r.createdAt, "DiagnosticReport");
+
+    for (const a of admissions) add(a.id, a.admissionDate, "DischargeSummary", "IPD records", "DischargeSummary");
+    for (const d of discharges) {
+        if (d.admissionId) add(d.admissionId, d.createdAt, "DischargeSummary", "IPD records", "DischargeSummary");
+        else addByVisit(d.visitId, d.createdAt, "DischargeSummary");
+    }
+
+    for (const b of bills) {
+        if (b.visitId) addByVisit(b.visitId, b.createdAt, "Invoice");
+        else if (b.admissionId) add(b.admissionId, b.createdAt, "DischargeSummary", "IPD records", "Invoice");
+        else add(b.id, b.createdAt, "Invoice", "Invoice", "Invoice");
+    }
+
+    return [...groups.values()].map((g) => ({
+        referenceNumber: g.key,
+        display: `${g.label} ${g.date.toISOString().slice(0, 10)}`,
+        date: g.date,
+        hiType: g.hiType,
+        includes: [...g.includes],
+    }));
 };
