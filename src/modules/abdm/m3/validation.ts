@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const consentRequestSchema = z.object({
   body: z.object({
-    abhaAddress: z.string().min(1, 'Patient ABHA address is required'),
+    abhaAddress: z.string().min(1),
     hiTypes: z
       .array(
         z.enum([
@@ -17,47 +17,15 @@ export const consentRequestSchema = z.object({
         ]),
       )
       .min(1, 'At least one HI type is required'),
-    hip: z.object({
-      id: z.string().min(1),
-      name: z.string().optional(),
-      type: z.string().optional(),
-    }).optional(),
+    purposeCode: z.enum(['CAREMGT','BTG','PUBHLTH','HPAYMT','DSRCH','PATRQT']).default('CAREMGT'),
+    from: z.string().datetime(),
+    to: z.string().datetime(),
+    dataEraseAt: z.string().datetime(),
+    // optional overrides; else config/defaults
     hiuId: z.string().optional(),
-    purpose: z.object({
-      code: z.enum(['CAREMGT', 'BTG', 'PUBHLTH', 'HPAYMT', 'DSRCH', 'PATRQT']),
-      text: z.enum([
-        'Care Management',
-        'Break the Glass',
-        'Public Health',
-        'Healthcare Payment',
-        'Disease Specific Healthcare Research',
-        'Self Requested',
-      ]),
-    }),
-    permission: z.object({
-      accessMode: z.enum(['VIEW', 'STORE', 'QUERY', 'STREAM']),
-      dateRange: z.object({
-        from: z.string().datetime(),   // ISO
-        to: z.string().datetime(),
-      }),
-      dataEraseAt: z.string().datetime(),
-      frequency: z.object({
-        unit: z.enum(['HOUR', 'DAY', 'WEEK', 'MONTH', 'YEAR']),
-        value: z.number().int().positive(),
-        repeats: z.number().int().nonnegative(),
-      }),
-    }),
-    careContexts: z
-      .array(z.object({
-        patientReference: z.string(),
-        careContextReference: z.string(),
-      }))
-      .optional(),
-    requesterIdValue: z.string().optional(),
-    requesterIdType: z.string().optional(),
+    hipId: z.string().optional(),
   }),
 });
-
 
 export const consentReqSchema = z.object({
   body: z.object({

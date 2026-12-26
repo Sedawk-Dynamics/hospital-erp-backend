@@ -9,9 +9,20 @@ import { getAbdmCard } from "../m1/service";
 import { randomUUID } from "crypto";
 import { AppError } from "../../../shared/appError";
 
+// purpose code → ABDM's required matching text
+const PURPOSE_TEXT: Record<string, string> = {
+  CAREMGT: "Care Management",
+  BTG: "Break the Glass",
+  PUBHLTH: "Public Health",
+  HPAYMT: "Healthcare Payment",
+  DSRCH: "Disease Specific Healthcare Research",
+  PATRQT: "Self Requested",
+};
+
 export const requestConsent = async (data: ConsentRequestType,userId:string) => {
-  const hiuId=data.hiuId;
-  if (!hiuId) throw new Error('HIU ID is missing: register the facility as an HIU on ABDM first');
+  // caller may override; otherwise fall back to the facility's configured ids
+  const hiuId = data.hiuId || abdmConfig.hiuId;
+  const hipId = data.hipId || abdmConfig.hipId;
 
   const requestId=randomUUID();
   const user=await prisma.user.findUnique({where:{id:userId}});
@@ -26,24 +37,21 @@ export const requestConsent = async (data: ConsentRequestType,userId:string) => 
       },
       data: {
         consent: {
-          purpose: { ...data.purpose, refUri: abdmConfig.refUri },   
+          purpose: { code: data.purposeCode, text: PURPOSE_TEXT[data.purposeCode], refUri: abdmConfig.refUri },
           patient: { id: data.abhaAddress },
-          hip: data.hip ?? null,
+          hip: { id: hipId },
           hiu: { id: hiuId },
-          careContexts: data.careContexts ?? [],                  
+          careContexts: [],
           requester: {
-            name: userName,                               // or
-            identifier: { value:data.requesterIdValue ?? "", type: data.requesterIdType ?? "", system: abdmConfig.refUri },
+            name: userName,
+            identifier: { value: abdmConfig.requesterIdValue, type: abdmConfig.requesterIdType, system: abdmConfig.refUri },
           },
-          hiTypes: data.hiTypes,                                  
+          hiTypes: data.hiTypes,
           permission: {
-            accessMode: data.permission.accessMode,               
-            dateRange: {
-              from: data.permission.dateRange.from,               
-              to: data.permission.dateRange.to,                   
-            },
-            dataEraseAt: data.permission.dataEraseAt,             
-            frequency: data.permission.frequency,                 
+            accessMode: "VIEW",                         // backend default
+            dateRange: { from: data.from, to: data.to },
+            dataEraseAt: data.dataEraseAt,
+            frequency: { unit: "DAY", value: 1, repeats: 0 },   // backend default
           },
         },
       },
