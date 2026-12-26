@@ -21,6 +21,13 @@ m3Routes.post('/consent-status',
     controller.consentRequestStatus
 );
 
+// read the locally-stored consent status for a patient (updated by the on-notify callback)
+m3Routes.get('/consent/:patientId/status',
+    authenticate,
+    requirePermission('patients','read'),
+    controller.patientConsentStatus
+);
+
 m3Routes.post('/consent/hiu/on-notify',
     authenticate,
     requirePermission('patients', 'create'),

@@ -26,6 +26,15 @@ export const consentRequestStatus=async(req:AuthenticatedRequest,res:Response,ne
     }
 }
 
+export const patientConsentStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.patientConsentStatus(req.params.patientId as string);
+        sendResponse({res,statusCode:200,message:"Consent status fetched successfully",data:result});
+    } catch (error) {
+        next(error)
+    }
+}
+
 export const hiuOnNotify=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
         const result=await service.hiuOnNotify(req.body as HiuOnNotifyType );

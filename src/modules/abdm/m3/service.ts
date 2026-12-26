@@ -76,6 +76,24 @@ export const requestConsent = async (data: ConsentRequestType,userId:string) => 
 };
 
 
+// read the locally-stored consent status for a patient (latest request first).
+// the on-notify callback flips REQUESTED → GRANTED/DENIED; this just reflects it.
+export const patientConsentStatus=async(patientId:string)=>{
+  const row=await prisma.abdmHiuConsentRequest.findFirst({
+    where:{patientId},
+    orderBy:{createdAt:"desc"},
+    select:{status:true,requestId:true,consentRequestId:true,artefactIds:true,updatedAt:true},
+  });
+  if(!row) return { status:null };     // no consent ever requested → UI shows "Fetch from ABHA"
+  return {
+    status:row.status,                 // REQUESTED | GRANTED | DENIED | EXPIRED | REVOKED
+    requestId:row.requestId,
+    consentRequestId:row.consentRequestId,
+    artefactIds:row.artefactIds,
+    updatedAt:row.updatedAt,
+  };
+}
+
 export const consentRequestStatus=async(data:ConsentRequestStatusType)=>{
   try {
     const res=await abdmRequest({
