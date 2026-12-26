@@ -302,6 +302,32 @@ export const linkConfirm = async (data: LinkConfirmBody, requestId: string) => {
             patient: patient as patientLinkCarecontextOnconfirmType["patient"],
             requestId,
           });
+
+          // user-initiated link confirmed → record each chosen encounter in the flat table (linkMode USER)
+          const abhaAddress = row.abhaAddress ?? "";
+          const now = new Date();
+          for (const e of chosen) {
+            await prisma.abdmCareContext.upsert({
+              where: {
+                patientId_careContextReference_hiType: {
+                  patientId: row.patientId,
+                  careContextReference: e.referenceNumber,
+                  hiType: e.hiType,
+                },
+              },
+              create: {
+                patientId: row.patientId,
+                abhaAddress,
+                careContextReference: e.referenceNumber,
+                hiType: e.hiType,
+                display: e.display,
+                linkMode: "USER",
+                status: "LINKED",
+                linkedAt: now,
+              },
+              update: { status: "LINKED", linkedAt: now },
+            });
+          }
         }
       }
     }
