@@ -134,7 +134,10 @@ export const onGenerateToken = async (data: OnGenerateTokenBody) => {
 
 export const onCarecontext = async (data: OnCarecontextBody) => {
   const requestId = data.response?.requestId;
+  // Keep ABDM's own status string as-is on the row.
   const status = data.error ? "FAILED" : (data.status ?? "LINKED");
+  // Success = ABDM's "Successfully Linked care context" (no error).
+  const isLinked = !data.error && !!data.status?.toLowerCase().includes("successfully linked");
   if (requestId) {
     await prisma.abdmHipCareContextLink.updateMany({
       where: { requestId },
@@ -143,7 +146,7 @@ export const onCarecontext = async (data: OnCarecontextBody) => {
 
     // On a successful link, index each care context into the flat table
     // (source of truth for "what's linked"). JSON on the link row stays as audit.
-    if (status === "LINKED") {
+    if (isLinked) {
       const link = await prisma.abdmHipCareContextLink.findFirst({ where: { requestId } });
       if (link) {
         let patient = link.patientId
