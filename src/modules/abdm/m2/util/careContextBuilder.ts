@@ -14,6 +14,7 @@ export type PatientCareContext = {
     referenceNumber: string;   // the encounter id (visit or admission)
     display: string;           // non-clinical label, e.g. "OPD records 2026-12-26"
     date: Date;                // earliest record date in the encounter
+    lastUpdated: Date;         // latest record date — compare vs linkedAt to detect changes
     hiType: HiType;            // representative type sent to ABDM (one per encounter)
     includes: HiType[];        // all content types in the encounter (display only, for the UI)
 };
@@ -87,14 +88,15 @@ export const buildPatientCareContexts = async (
         }
     }
 
-    type Group = { key: string; date: Date; hiType: HiType; label: string; includes: Set<HiType> };
+    type Group = { key: string; date: Date; lastUpdated: Date; hiType: HiType; label: string; includes: Set<HiType> };
     const groups = new Map<string, Group>();
 
     const add = (key: string, date: Date, hiType: HiType, label: string, content: HiType) => {
-        if (!groups.has(key)) groups.set(key, { key, date, hiType, label, includes: new Set<HiType>() });
+        if (!groups.has(key)) groups.set(key, { key, date, lastUpdated: date, hiType, label, includes: new Set<HiType>() });
         const g = groups.get(key)!;
-        if (date < g.date) g.date = date;    // keep the earliest date
-        g.includes.add(content);             // track every content type (display only)
+        if (date < g.date) g.date = date;                   // earliest record date
+        if (date > g.lastUpdated) g.lastUpdated = date;     // latest record date
+        g.includes.add(content);                            // track every content type (display only)
     };
 
     const addByVisit = (visitId: string, date: Date, content: HiType) => {
@@ -102,7 +104,7 @@ export const buildPatientCareContexts = async (
         if (admissionId) add(admissionId, date, "DischargeSummary", "IPD records", content);
         else add(visitId, date, "OPConsultation", "OPD records", content);
     };
-
+3
     for (const v of visits) addByVisit(v.id, v.createdAt, "OPConsultation");
     for (const p of prescriptions) addByVisit(p.visitId, p.createdAt, "Prescription");
     for (const v of vitals) addByVisit(v.visitId, v.recordedAt, "WellnessRecord");
@@ -126,6 +128,7 @@ export const buildPatientCareContexts = async (
         referenceNumber: g.key,
         display: `${g.label} ${g.date.toISOString().slice(0, 10)}`,
         date: g.date,
+        lastUpdated: g.lastUpdated,
         hiType: g.hiType,
         includes: [...g.includes],
     }));

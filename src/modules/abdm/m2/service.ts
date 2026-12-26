@@ -145,6 +145,17 @@ export const linkContextNotify = async (data: linkContextNotifyType) => {
                 }
             }
         })
+
+        // notify succeeded (202) → stamp the flat table so the encounter flips UPDATED → LINKED
+        // bump linkedAt = now, so lastUpdated > linkedAt is no longer true on the next fetch
+        await prisma.abdmCareContext.updateMany({
+            where: {
+                abhaAddress: a.patient,
+                careContextReference: a.careContext.careContextReference,
+            },
+            data: { status: "NOTIFIED", notifiedAt: new Date(), linkedAt: new Date() },
+        });
+
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -487,16 +498,25 @@ export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
     const careContext = await buildPatientCareContexts(patientId);
     const Ids=careContext.map((a)=>a.referenceNumber);
 
-    const islinked=await prisma.abdmCareContext.findMany({
+    const linked=await prisma.abdmCareContext.findMany({
         where:{patientId,careContextReference:{in:Ids}},
-        select:{careContextReference:true,abhaAddress:true,patientId:true}
+        select:{careContextReference:true,linkedAt:true}
     })
 
-    const linkedSet = new Set(islinked.map((r) => r.careContextReference));
-    return careContext.map((c) => ({
-    ...c,
-    isLinked: linkedSet.has(c.referenceNumber),
-}));
+    // map encounter reference → when it was last linked (latest row wins)
+    const linkedAtByRef = new Map<string, Date>();
+    for (const r of linked) {
+        const prev = linkedAtByRef.get(r.careContextReference);
+        if (!prev || r.linkedAt > prev) linkedAtByRef.set(r.careContextReference, r.linkedAt);
+    }
+
+    // NEW = never linked; UPDATED = a record was added after linking; LINKED = up to date.
+    return careContext.map((c) => {
+        const linkedAt = linkedAtByRef.get(c.referenceNumber);
+        const status: 'NEW' | 'LINKED' | 'UPDATED' =
+            !linkedAt ? 'NEW' : (c.lastUpdated > linkedAt ? 'UPDATED' : 'LINKED');
+        return { ...c, isLinked: !!linkedAt, status };
+    });
 }
 
 
