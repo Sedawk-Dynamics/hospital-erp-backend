@@ -9943,6 +9943,8 @@ model AbdmHiuConsentArtefact {
   artefactId       String            @unique @map("artefact_id") // ABDM's artefact (consent) id
   consentRequestId String            @map("consent_request_id") // FK
   status           AbdmConsentStatus
+  hipId            String?           @map("hip_id") // which HIP this artefact covers (filled from artefact detail / on-fetch)
+  dataEraseAt      DateTime?         @map("data_erase_at") // when the granted data must be purged (from permission)
   hiTypes          String[]
   signature        String?
   permission       Json?
@@ -9952,6 +9954,8 @@ model AbdmHiuConsentArtefact {
   createdAt        DateTime          @default(now()) @map("created_at")
 
   consentRequest AbdmHiuConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
+  dataRequests   AbdmHiuDataRequest[]
+  healthRecords  AbdmHiuHealthRecord[]
 
   @@map("abdm_hiu_consent_artefact")
 }
@@ -9959,7 +9963,7 @@ model AbdmHiuConsentArtefact {
 model AbdmHiuDataRequest {
   id            String   @id @default(uuid())
   patientId     String   @map("patient_id") // derived from the consent (not from client)
-  artefactId    String   @map("artefact_id") // which consent artefact (granted id; not FK-enforced — artefact-detail table is optional)
+  artefactId    String?  @map("artefact_id") // which consent artefact (granted id) — FK → AbdmHiuConsentArtefact.artefactId
   requestId     String   @unique @map("request_id") // your REQUEST-ID for this call
   transactionId String?  @unique @map("transaction_id") // from on-request callback
   privateKey    String   @map("private_key") // to decrypt (keep secure)
@@ -9968,8 +9972,9 @@ model AbdmHiuDataRequest {
   status        String   @default("REQUESTED") // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
   createdAt     DateTime @default(now()) @map("created_at")
 
-  patient       Patient                @relation(fields: [patientId], references: [id])
-  healthRecords AbdmHiuHealthRecord[]
+  patient         Patient                 @relation(fields: [patientId], references: [id])
+  consentArtefact AbdmHiuConsentArtefact? @relation(fields: [artefactId], references: [artefactId])
+  healthRecords   AbdmHiuHealthRecord[]
 
   @@map("abdm_hiu_data_request")
 }
@@ -9977,15 +9982,36 @@ model AbdmHiuDataRequest {
 model AbdmHiuHealthRecord {
   id                   String   @id @default(uuid())
   transactionId        String   @map("transaction_id") // FK → AbdmHiuDataRequest.transactionId
+  consentArtefactId    String?  @map("consent_artefact_id") // FK → AbdmHiuConsentArtefact.artefactId (for revoke / dataEraseAt cleanup)
   careContextReference String?  @map("care_context_reference")
   encryptedData        Json // raw encrypted bundle as received
   decrypted            Boolean  @default(false)
   decryptedData        Json?    @map("decrypted_data") // filled once decryption is built
   receivedAt           DateTime @default(now()) @map("received_at")
 
-  dataRequest AbdmHiuDataRequest @relation(fields: [transactionId], references: [transactionId])
+  dataRequest     AbdmHiuDataRequest      @relation(fields: [transactionId], references: [transactionId])
+  consentArtefact AbdmHiuConsentArtefact? @relation(fields: [consentArtefactId], references: [artefactId])
 
   @@map("abdm_hiu_health_record")
+}
+
+/// Generic inbound-webhook log for ALL ABDM callbacks (M2 HIP + M3 HIU + others).
+/// Used to dedup/ignore ABDM retries (same request_id re-sent) and to audit what arrived.
+model AbdmCallbackLog {
+  id            String   @id @default(uuid())
+  endpoint      String   @map("endpoint") // callback path, e.g. /api/v3/hip/health-information/request
+  requestId     String?  @map("request_id") // ABDM REQUEST-ID header (retries reuse it)
+  transactionId String?  @map("transaction_id") // correlation, when the body carries one
+  consentId     String?  @map("consent_id") // correlation, when the body carries one
+  status        String   @default("RECEIVED") // RECEIVED | PROCESSED | FAILED
+  error         String? // failure message, if processing threw
+  body          Json // raw request body as received
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@unique([endpoint, requestId]) // dedup: one row per (callback, REQUEST-ID)
+  @@index([transactionId])
+  @@index([consentId])
+  @@map("abdm_callback_logs")
 }
 
 model AbdmHipLinkToken {
