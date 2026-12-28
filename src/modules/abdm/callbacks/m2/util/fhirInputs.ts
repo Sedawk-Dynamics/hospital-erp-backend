@@ -1,5 +1,5 @@
-import { prisma } from "@/config/database"
-import { abdmConfig } from "@/modules/abdm/core/config";
+import { prisma } from "../../../../../config/database";
+import { abdmConfig } from "../../../core/config";
 
 // Patient demographics in the shape every bundle builder expects.
 export const patient = async (patientId: string) => {
