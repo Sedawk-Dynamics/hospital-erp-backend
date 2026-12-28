@@ -1,8 +1,4 @@
-// NRCeS OP Consultation document bundle builder.
-// Pure function: map your DB rows -> these inputs, then call build.
-// Each clinical section is OPTIONAL: pass it only when the visit has that data;
-// an empty/absent group is dropped from BOTH section[] and the entries.
-// Clinical codes are text-now / code-ready: pass snomedCode to emit coding[].
+
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";

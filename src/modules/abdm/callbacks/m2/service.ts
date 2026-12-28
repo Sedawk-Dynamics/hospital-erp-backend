@@ -2,7 +2,7 @@
 import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
-import { patientCarecontext } from "../../m2/service";
+import { patientCarecontext, pushHealthInformation } from "../../m2/service";
 import { buildPatientCareContexts, toLinkEntries } from "../../m2/util/careContextBuilder";
 import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
@@ -378,7 +378,7 @@ export const consentHipNotify = async (data: ConsentHipNotifyBody) => {
 }
 
 export const healthInformationRequest = async (data: HealthInformationRequestBody) => {
-  const transactionId = data.transactionId;
+  const transactionId = data?.transactionId;
   const consentId = data.hiRequest?.consent?.id;
   const from = data.hiRequest?.dateRange?.from;
   const to = data.hiRequest?.dateRange?.to;
@@ -399,6 +399,11 @@ export const healthInformationRequest = async (data: HealthInformationRequestBod
       update: values,
     })
   }
+  if (transactionId) {
+  pushHealthInformation(transactionId).catch((error) =>
+    console.log("Hip information push failed", transactionId, error),
+  );
+}
   return logAndAck("m2 health-information-request", data)
 }
 

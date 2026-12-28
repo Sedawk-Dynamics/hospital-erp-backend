@@ -104,7 +104,7 @@ export const buildPatientCareContexts = async (
         if (admissionId) add(admissionId, date, "DischargeSummary", "IPD records", content);
         else add(visitId, date, "OPConsultation", "OPD records", content);
     };
-3
+
     for (const v of visits) addByVisit(v.id, v.createdAt, "OPConsultation");
     for (const p of prescriptions) addByVisit(p.visitId, p.createdAt, "Prescription");
     for (const v of vitals) addByVisit(v.visitId, v.recordedAt, "WellnessRecord");
@@ -132,4 +132,102 @@ export const buildPatientCareContexts = async (
         hiType: g.hiType,
         includes: [...g.includes],
     }));
+};
+
+// ---- Push side: resolve a granted care-context reference to its actual record rows ----
+
+export type EncounterRecords = {
+    reference: string;                 // the granted careContextReference
+    kind: "OPD" | "IPD" | "BILL";
+    visit?: any;
+    admission?: any;
+    discharge?: any;
+    prescriptions: any[];
+    vitals: any[];
+    labOrders: any[];
+    imagingRequests: any[];
+    bills: any[];
+};
+
+/**
+ * For each granted careContextReference (a visit id, admission id, or a
+ * standalone bill id) fetch every record behind that encounter, filtered to
+ * the consent's date window. This is the HIP push-side mirror of
+ * buildPatientCareContexts: same encounter grouping, but it returns the full rows.
+ */
+
+
+
+
+
+
+
+
+
+export const fetchRecordsForReferences = async (
+    patientId: string,
+    references: string[],
+    dateFrom?: Date | null,
+    dateTo?: Date | null,
+): Promise<EncounterRecords[]> => {
+    if (!references.length) return [];
+
+    // createdAt / recordedAt window (only the bounds that were given)
+    const range = (field: "createdAt" | "recordedAt") => {
+        const r: Record<string, Date> = {};
+        if (dateFrom) r.gte = dateFrom;
+        if (dateTo) r.lte = dateTo;
+        return Object.keys(r).length ? { [field]: r } : {};
+    };
+
+    // Classify each reference: admission, visit, or bill.
+    const admissions = await prisma.admission.findMany({ where: { patientId } });
+    const admById = new Map(admissions.map((a) => [a.id, a]));
+
+    const out: EncounterRecords[] = [];
+
+    for (const ref of references) {
+        const adm = admById.get(ref);
+
+        if (adm) {
+            // IPD: records live under the admission's visit; bills/discharge on the admission.
+            const visitId = adm.visitId;
+            const [visit, prescriptions, vitals, labOrders, imagingRequests, bills, discharge] =
+                await Promise.all([
+                    prisma.visit.findUnique({ where: { id: visitId }, include: { doctor: { include: { user: true } } } }),
+                    prisma.prescription.findMany({ where: { patientId, visitId, ...range("createdAt") }, include: { prescriptionItems: true } }),
+                    prisma.vital.findMany({ where: { patientId, visitId, ...range("recordedAt") } }),
+                    prisma.labOrder.findMany({ where: { patientId, visitId, ...range("createdAt") } }),
+                    prisma.imagingRequest.findMany({ where: { patientId, visitId, ...range("createdAt") } }),
+                    prisma.bill.findMany({ where: { patientId, admissionId: ref, ...range("createdAt") }, include: { billItems: true } }),
+                    prisma.dischargeSummary.findFirst({ where: { patientId, admissionId: ref } }),
+                ]);
+            out.push({ reference: ref, kind: "IPD", visit, admission: adm, discharge, prescriptions, vitals, labOrders, imagingRequests, bills });
+            continue;
+        }
+
+        const visit = await prisma.visit.findFirst({ where: { id: ref, patientId }, include: { doctor: { include: { user: true } } } });
+        if (visit) {
+            // OPD: everything scoped to this visit.
+            const [prescriptions, vitals, labOrders, imagingRequests, bills, discharge] =
+                await Promise.all([
+                    prisma.prescription.findMany({ where: { patientId, visitId: ref, ...range("createdAt") }, include: { prescriptionItems: true } }),
+                    prisma.vital.findMany({ where: { patientId, visitId: ref, ...range("recordedAt") } }),
+                    prisma.labOrder.findMany({ where: { patientId, visitId: ref, ...range("createdAt") } }),
+                    prisma.imagingRequest.findMany({ where: { patientId, visitId: ref, ...range("createdAt") } }),
+                    prisma.bill.findMany({ where: { patientId, visitId: ref, ...range("createdAt") }, include: { billItems: true } }),
+                    prisma.dischargeSummary.findFirst({ where: { patientId, visitId: ref } }),
+                ]);
+            out.push({ reference: ref, kind: "OPD", visit, discharge, prescriptions, vitals, labOrders, imagingRequests, bills });
+            continue;
+        }
+
+        // Standalone bill (no visit/admission) linked directly by its own id.
+        const bill = await prisma.bill.findFirst({ where: { id: ref, patientId }, include: { billItems: true } });
+        if (bill) {
+            out.push({ reference: ref, kind: "BILL", prescriptions: [], vitals: [], labOrders: [], imagingRequests: [], bills: [bill] });
+        }
+    }
+
+    return out;
 };

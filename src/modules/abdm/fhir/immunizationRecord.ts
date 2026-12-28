@@ -1,14 +1,9 @@
-// NRCeS Immunization Record document bundle builder.
-// Structure/section-code are taken from the abdm-docs ImmunizationRecord example.
-// Pure function: map your DB rows -> these inputs, then call build.
-// Vaccine codes are text-now / code-ready: pass snomedCode to emit coding[].
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
 const IMM_FORECAST = "http://terminology.hl7.org/CodeSystem/immunization-recommendation-status";
 
-// ---- inputs (dynamic) ----
 type Coded = { text: string; snomedCode?: string; display?: string };
 
 export type ImmunizationRecordInput = {

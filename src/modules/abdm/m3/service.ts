@@ -156,6 +156,7 @@ export const consentDetails=async(data:consentDetailsType)=>{
 
 export const requestHealthInformation=async(data:HealthInformationRequestType)=>{
   const requestId=randomUUID();
+  const hiuId = data.hiuId || abdmConfig.hiuId;
   const {privateKey,nonce, keyMaterial } = generateKeyMaterial();
 
   // Derive the patient from the consent chain (never trust a client-sent patientId).
@@ -173,14 +174,17 @@ export const requestHealthInformation=async(data:HealthInformationRequestType)=>
       headers:{
         "REQUEST-ID":requestId,
         "X-CM-ID":"sbx",
-        "X-HIU-ID":data.hiuId
+        "X-HIU-ID":hiuId
       },
       data:{
         hiRequest:{
           consent:{
             id:data.consentId
           },
-          dateRange:data.dateRange,
+          dateRange:{
+            from :data.from,
+            to:data.to
+          },
           dataPushUrl: `${abdmConfig.callbackBaseUrl}/api/v3/hiu/health-information/transfer`,
           keyMaterial,
         }

@@ -49,7 +49,6 @@ m3Routes.post('/health-information/request',
     controller.requestHealthInformation
 )
 
-
 m3Routes.post('/health-information/notify',
     authenticate,
     requirePermission('patients','create'),

@@ -1,3 +1,4 @@
+import axios from "axios";
 import { Gender } from "@prisma/client";
 import { abdmRequest } from "../core/abdm-client";
 import { abdmConfig } from "../core/config";
@@ -9,8 +10,9 @@ import { AppError } from "../../../shared/appError";
 import { sendLinkOtp } from "./otp";
 import { getToken } from "../core/gateway-token";
 import { bundleBuilders } from "../fhir";
-import { encryptBundle } from "../fidelius/encryption";
-import { buildPatientCareContexts } from "./util/careContextBuilder";
+import { generateKeyMaterial, encryptBundle } from "../fidelius/encryption";
+import { buildPatientCareContexts, fetchRecordsForReferences } from "./util/careContextBuilder";
+import * as fhirInput from "../callbacks/m2/util/fhirInputs";
 
 // TODO (loader): map a care context + hiType to the right builder's input by
 // reading the patient's records from our DB. Stub until the loaders are built.
@@ -164,7 +166,7 @@ export const linkContextNotify = async (data: linkContextNotifyType) => {
 
 
 export const linkCarecontextSms = async (data: linkContextSmsNotifyType) => {
-    const smsRequestId=randomUUID()
+    const smsRequestId = randomUUID()
     try {
         const res = await abdmRequest({
             method: "POST",
@@ -337,7 +339,6 @@ export const consentRequestReceivedNotify = async (data: consentReqRecievedType)
             data: { status: "ACKNOWLEDGED" }
         })
 
-        void pushHealthInformation(data.transactionId);
         return res;
     } catch (error) {
         throw toAbdmError(error)
@@ -377,130 +378,16 @@ export const healthInformationTransferNotify = async (data: healthInformationTra
 
 
 
-export const pushHealthInformation = async (transactionId: string) => {
-    const dataPushDetails = await prisma.abdmHipDataPush.findUnique({ where: { transactionId } });
-    if (!dataPushDetails) throw new AppError('Data push details not found', 404);
-
-    const dataPushUrl = dataPushDetails.dataPushUrl;
-    const from = dataPushDetails.dateFrom;
-    const to = dataPushDetails.dateTo;
-    const keymaterial = dataPushDetails.keyMaterial;
-    const consentId = dataPushDetails.consentId;
-
-    const dataDetails = await prisma.abdmHipConsent.findUnique({ where: { consentId } });
-    if (!dataDetails) throw new AppError('Consent not found', 404);
-    if (dataDetails.status !== 'GRANTED') throw new AppError('Consent not active', 403);
-
-    // HIU's key material from the request callback (public key + nonce)
-    const hiuKey = keymaterial as any;
-    const hiuPublicKey = hiuKey?.dhPublicKey?.keyValue;
-    const hiuNonce = hiuKey?.nonce;
-    if (!hiuPublicKey || !hiuNonce) throw new AppError('HIU key material missing', 400);
-
-    // which records the consent allows: [{ patientReference, careContextReference }]
-    const careContexts = (dataDetails.careContexts as any[]) ?? [];
-    const hiTypes = dataDetails.hiTypes;
-
-    // one page per care context (ABDM: one entry per page, fresh key per page)
-    const entries: any[] = [];
-    const statusResponses: any[] = [];
-    let keyMaterialToSend: any = null;
-
-    for (const cc of careContexts) {
-        try {
-            // TODO (loader): fetch this care context's records from our DB and map
-            // them to the right builder input. hiType decides which builder.
-            const hiType = hiTypes[0] as keyof typeof bundleBuilders;
-            const builder = bundleBuilders[hiType];
-            const recordInput: any = await loadCareContextRecords(cc, hiType, dataDetails, from, to); // TODO
-            const bundle = builder(recordInput);
-
-            // serialize → MD5 checksum of PLAINTEXT (hex) → encrypt
-            const plaintext = JSON.stringify(bundle);
-            const checksum = createHash('md5').update(plaintext).digest('hex');
-            const { encryptedData, keyMaterial } = encryptBundle(plaintext, hiuPublicKey, hiuNonce);
-            keyMaterialToSend = keyMaterial; // one entry/page → this page's key
-
-            entries.push({
-                content: encryptedData,
-                media: 'application/fhir+json',
-                checksum,
-                careContextReference: cc.careContextReference,
-            });
-            statusResponses.push({
-                careContextReference: cc.careContextReference,
-                hiStatus: 'DELIVERED',
-                description: 'Encrypted and pushed',
-            });
-
-            // push this page straight to the HIU's dataPushUrl (outside the gateway)
-            const token = await getToken();
-            await fetch(dataPushUrl, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    transactionId,
-                    pageNumber: 1,
-                    pageCount: 1,
-                    entries: [entries[entries.length - 1]],
-                    keyMaterial: keyMaterialToSend,
-                }),
-            });
-        } catch (err) {
-            statusResponses.push({
-                careContextReference: cc.careContextReference,
-                hiStatus: 'ERRORED',
-                description: 'Failed to build/encrypt/push',
-            });
-        }
-    }
-
-    const allOk = statusResponses.every((s) => s.hiStatus === 'DELIVERED');
-    const sessionStatus = allOk ? 'TRANSFERRED' : 'FAILED';
-
-    // update our record
-    await prisma.abdmHipDataPush.updateMany({
-        where: { transactionId },
-        data: { status: sessionStatus },
-    });
-
-    // notify the gateway the transfer finished
-    await abdmRequest({
-        method: 'POST',
-        url: `${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/notify`,
-        headers: { 'X-CM-ID': 'sbx' },
-        data: {
-            notification: {
-                consentId,
-                transactionId,
-                doneAt: new Date().toISOString(),
-                notifier: { type: 'HIP', id: dataDetails.hipId },
-                statusNotification: {
-                    hipId: dataDetails.hipId,
-                    sessionStatus,
-                    statusResponses,
-                },
-            },
-        },
-    });
-
-    return { transactionId, sessionStatus };
-}
-
-
-export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
+export const fetchPatientsRecords = async (tenantId: string, patientId: string) => {
     const patient = await prisma.patient.findFirst({ where: { id: patientId, tenantId } });
     if (!patient) throw new AppError('Patient not found', 404);
 
     const careContext = await buildPatientCareContexts(patientId);
-    const Ids=careContext.map((a)=>a.referenceNumber);
+    const Ids = careContext.map((a) => a.referenceNumber);
 
-    const linked=await prisma.abdmCareContext.findMany({
-        where:{patientId,careContextReference:{in:Ids}},
-        select:{careContextReference:true,linkedAt:true}
+    const linked = await prisma.abdmCareContext.findMany({
+        where: { patientId, careContextReference: { in: Ids } },
+        select: { careContextReference: true, linkedAt: true }
     })
 
     // map encounter reference → when it was last linked (latest row wins)
@@ -521,5 +408,191 @@ export const fetchPatientsRecords=async(tenantId:string,patientId:string)=>{
 
 
 
+export const pushHealthInformation = async (transactionId: string) => {
+    const dataPushDetails = await prisma.abdmHipDataPush.findUnique({ where: { transactionId } });
+    if (!dataPushDetails) throw new AppError('Data push details not found', 404);
+
+    const dataPushUrl = dataPushDetails.dataPushUrl;
+    const from = dataPushDetails.dateFrom;
+    const to = dataPushDetails.dateTo;
+    const keymaterial = dataPushDetails.keyMaterial;
+    const consentId = dataPushDetails.consentId;
+    const dataDetails = await prisma.abdmHipConsent.findUnique({ where: { consentId } });
+    if (!dataDetails) throw new AppError('Consent not found', 404);
+    if (dataDetails.status !== 'GRANTED') throw new AppError('Consent not active', 403);
+
+    // HIU's key material from the request callback (public key + nonce)
+    const hiuKey = keymaterial as any;
+    const hiuPublicKey = hiuKey?.dhPublicKey?.keyValue;
+    const hiuNonce = hiuKey?.nonce;
+    if (!hiuPublicKey || !hiuNonce) throw new AppError('HIU key material missing', 400);
+
+    const careContext = dataDetails.careContexts;
+    const hiType = dataDetails.hiTypes;
+    const dateFrom = dataDetails.dateFrom;
+    const dateTo = dataDetails.dateTo;
+
+    const patientId = dataDetails.patientId;
+    if (!patientId) throw new AppError('Consent has no resolved patient', 400);
+
+    const references = ((careContext as any[]) ?? [])
+        .map((c) => c?.careContextReference)
+        .filter((r): r is string => !!r);
+
+    const effFrom = [from, dateFrom].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).pop() ?? null;
+    const effTo = [to, dateTo].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).shift() ?? null;
+    const encounters = await fetchRecordsForReferences(patientId, references, effFrom, effTo);
 
 
+    const patientInput = await fhirInput.patient(patientId);
+    if (!patientInput) throw new AppError('Patient not found', 404);
+    const patientRow = await prisma.patient.findUnique({ where: { id: patientId }, select: { tenantId: true } });
+    const organizationInput = patientRow ? await fhirInput.organization(patientRow.tenantId) : undefined;
+
+    // one HIP key for the whole transfer — all entries encrypt with it, one keyMaterial is sent
+    const hip = generateKeyMaterial();
+
+    const bundles: { reference: string; hiType: string; bundle: unknown }[] = [];
+
+    for (const a of encounters) {
+        // the visit that owns this encounter's clinical rows (OPD: the reference; IPD: the admission's visit)
+        const visitId = a.visit?.id;
+        if (!visitId) continue;
+
+        if (a.kind === 'OPD') {
+            const bundle = bundleBuilders.OPConsultation({
+                date: a.visit?.createdAt?.toISOString(),
+                patient: patientInput,
+                practitioner: (await fhirInput.practitioner(visitId)) ?? { firstName: 'Attending' },
+                organization: organizationInput,
+                medicalHistory: await fhirInput.diagnosis(visitId),
+                medications: await fhirInput.medications(visitId),
+                chiefComplaints: await fhirInput.chiefComplaints(visitId),
+                allergies: await fhirInput.allergies(patientId),
+            });
+            bundles.push({ reference: a.reference, hiType: 'OPConsultation', bundle });
+        } else if (a.kind === 'IPD') {
+            const bundle = bundleBuilders.DischargeSummary({
+                date: a.admission?.admissionDate?.toISOString(),
+                patient: patientInput,
+                practitioner: (await fhirInput.practitioner(visitId)) ?? { firstName: 'Attending' },
+                organization: organizationInput,
+                encounter: {
+                    start: a.admission?.admissionDate?.toISOString(),
+                    end: a.discharge?.createdAt?.toISOString(),
+                },
+                chiefComplaints: await fhirInput.chiefComplaints(visitId),
+                medicalHistory: await fhirInput.diagnosis(visitId),
+                medications: await fhirInput.medications(visitId),
+            });
+            bundles.push({ reference: a.reference, hiType: 'DischargeSummary', bundle });
+        }
+
+        const meds = await fhirInput.medications(visitId);
+        const rxPatient = await fhirInput.patientForPrescription(patientId);
+        if (meds.length && rxPatient) {
+            const doc = await fhirInput.practitioner(visitId);
+            bundles.push({
+                reference: a.reference,
+                hiType: 'Prescription',
+                bundle: bundleBuilders.Prescription({
+                    date: a.visit?.createdAt?.toISOString(),
+                    patient: rxPatient,
+                    practitioner: {
+                        firstName: doc?.firstName ?? 'Attending',
+                        lastName: doc?.lastName ?? '',
+                        licenseNumber: doc?.licenseNumber,
+                    },
+                    medications: meds,
+                }),
+            });
+        }
+
+        // DiagnosticReport — one bundle per lab order / imaging request on this visit
+        for (const r of await fhirInput.diagnosticReports(visitId)) {
+            bundles.push({
+                reference: a.reference,
+                hiType: 'DiagnosticReport',
+                bundle: bundleBuilders.DiagnosticReport({ patient: patientInput, ...r }),
+            });
+        }
+
+        // WellnessRecord — the visit's vitals as one bundle
+        const vitalSigns = await fhirInput.vitals(visitId);
+        if (vitalSigns.length) {
+            bundles.push({
+                reference: a.reference,
+                hiType: 'WellnessRecord',
+                bundle: bundleBuilders.WellnessRecord({
+                    date: a.visit?.createdAt?.toISOString(),
+                    patient: patientInput,
+                    vitalSigns,
+                }),
+            });
+        }
+
+        // Invoice — one bundle per bill on this encounter
+        for (const bill of a.bills) {
+            const inv = await fhirInput.invoice(bill.id);
+            if (!inv) continue;
+            bundles.push({
+                reference: a.reference,
+                hiType: 'Invoice',
+                bundle: bundleBuilders.Invoice({ patient: patientInput, ...inv }),
+            });
+        }
+    }
+
+    // encrypt every bundle with the one HIP key → ABDM transfer entries (one keyMaterial for all)
+    let keyMaterial;
+    const entries = bundles.map((b) => {
+        const enc = encryptBundle(JSON.stringify(b.bundle), hip, hiuPublicKey, hiuNonce);
+        keyMaterial = enc.keyMaterial;
+        return {
+            careContextReference: b.reference,
+            content: enc.encryptedData,
+            media: 'application/fhir+json',
+            checksum: createHash('md5').update(enc.encryptedData).digest('hex'),
+        };
+    });
+
+    // unique care-context references, for the per-context status in the notify
+    const refs = [...new Set(entries.map((e) => e.careContextReference))];
+
+    // HIP → gateway data-flow notify (TRANSFERRED/FAILED)
+    const notify = (sessionStatus: 'TRANSFERRED' | 'FAILED', hiStatus: 'DELIVERED' | 'ERRORED', description: string) =>
+        abdmRequest({
+            method: 'POST',
+            url: `${abdmConfig.gatewayURl}/api/hiecm/data-flow/v3/health-information/notify`,
+            headers: { 'X-CM-ID': 'sbx', 'REQUEST-ID': randomUUID() },
+            data: {
+                notification: {
+                    consentId,
+                    transactionId,
+                    doneAt: new Date().toISOString(),
+                    notifier: { type: 'HIP', id: abdmConfig.hipId },
+                    statusNotification: {
+                        hipId: abdmConfig.hipId,
+                        sessionStatus,
+                        statusResponses: refs.map((careContextReference) => ({ careContextReference, hiStatus, description })),
+                    },
+                },
+            },
+        });
+
+    try {
+        // 1) push the encrypted records to the HIU's data push URL
+        await axios.post(
+            dataPushUrl,
+            { pageNumber: 1, pageCount: 1, transactionId, entries, keyMaterial },
+            { headers: { 'REQUEST-ID': randomUUID(), 'TIMESTAMP': new Date().toISOString() } },
+        );
+        // 2) tell the gateway the transfer succeeded
+        await notify('TRANSFERRED', 'DELIVERED', 'Data delivered');
+    } catch (error) {
+        await notify('FAILED', 'ERRORED', 'Data push failed').catch(() => {});
+        throw toAbdmError(error);
+    }
+
+    return { transactionId, entriesCount: entries.length };
+}

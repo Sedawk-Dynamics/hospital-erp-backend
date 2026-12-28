@@ -65,11 +65,9 @@ export const consentDetailsSchema = z.object({
 export const healthInformationRequestSchema = z.object({
   body: z.object({
     consentId: z.string(),               // the GRANTED consent artefact id
-    hiuId: z.string(),                   // for X-HIU-ID
-    dateRange: z.object({
-      from: z.string().datetime(),
-      to: z.string().datetime(),
-    }),
+    hiuId: z.string().optional(),        // for X-HIU-ID; backend/config default otherwise
+    from: z.string().datetime(),
+    to: z.string().datetime(),
   }),
 });
 

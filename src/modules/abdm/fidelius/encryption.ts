@@ -3,17 +3,15 @@ import path from "node:path";
 
 const CLI = path.join(__dirname, "bin", "fidelius-cli");
 
-// Key TTL ABDM expects on the public key we hand back (default 24h).
 const KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
-type RawKeyMaterial = {
+export type RawKeyMaterial = {
     privateKey: string; // keep server-side, never send
     publicKey: string; // raw 65-byte point, base64
     x509PublicKey: string; // SPKI/X.509 base64 — this is what ABDM exchanges
     nonce: string; // 32-byte base64
 };
 
-// keyMaterial block as ABDM expects it on the data push
 export type DhKeyMaterial = {
     cryptoAlg: "ECDH";
     curve: "Curve25519";
@@ -38,13 +36,11 @@ function runCli(args: string[]): any {
     return JSON.parse(out);
 }
 
-/** Generate a fresh ECDH key pair + 32-byte nonce for one transfer. */
 export function generateKeyMaterial(): RawKeyMaterial {
     return runCli(["gkm"]);
 }
 
 /**
- * Encrypt a serialized FHIR bundle for the requesting HIU.
  *
  * @param bundleJson     the FHIR DocumentBundle as a JSON string
  * @param hiuPublicKey   HIU's dhPublicKey.keyValue (x509 base64) from the request callback
@@ -53,13 +49,10 @@ export function generateKeyMaterial(): RawKeyMaterial {
  */
 export function encryptBundle(
     bundleJson: string,
+    hip: RawKeyMaterial,
     hiuPublicKey: string,
     hiuNonce: string
 ): EncryptedBundle {
-    // fresh HIP key pair + nonce per transfer (forward secrecy)
-    const hip = generateKeyMaterial();
-
-    // e <string> <sender-nonce> <requester-nonce> <sender-private-key> <requester-public-key>
     const { encryptedData } = runCli([
         "e",
         bundleJson,
@@ -83,3 +76,5 @@ export function encryptBundle(
         },
     };
 }
+
+
