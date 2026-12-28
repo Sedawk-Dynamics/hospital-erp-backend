@@ -160,13 +160,11 @@ export const requestHealthInformation=async(data:HealthInformationRequestType)=>
   const hiuId = data.hiuId || abdmConfig.hiuId;
   const {privateKey,nonce, keyMaterial } = generateKeyMaterial();
 
-  // Derive the patient from the consent chain (never trust a client-sent patientId).
-  const artefact = await prisma.abdmHiuConsentArtefact.findUnique({
-    where: { artefactId: data.consentId },
-    include: { consentRequest: true },
+  const consentRequest = await prisma.abdmHiuConsentRequest.findFirst({
+    where: { artefactIds: { has: data.consentId } },
   });
-  if (!artefact) throw new Error(`No consent artefact found for ${data.consentId}`);
-  const patientId = artefact.consentRequest.patientId;
+  if (!consentRequest) throw new Error(`No granted consent found for artefact ${data.consentId}`);
+  const patientId = consentRequest.patientId;
 
   try {
     const res=await abdmRequest({
