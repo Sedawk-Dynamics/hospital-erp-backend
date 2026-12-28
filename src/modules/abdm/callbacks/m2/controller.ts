@@ -71,7 +71,8 @@ export const linkConfirm=async(req:Request,res:Response,next:NextFunction)=>{
 
 export const consentHipNotify=async(req:Request,res:Response,next:NextFunction)=>{
     try {
-        const result=await service.consentHipNotify(req.body);
+        const requestId=req.headers['request-id'] as string;
+        const result=await service.consentHipNotify(req.body,requestId);
         sendResponse({res,statusCode:200,message:"Consent notification acknowledged",data:result});
     } catch (error) {
         next(error)

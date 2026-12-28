@@ -2,7 +2,7 @@
 import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
-import { patientCarecontext, pushHealthInformation } from "../../m2/service";
+import { patientCarecontext, pushHealthInformation, consentRequestNotify } from "../../m2/service";
 import { buildPatientCareContexts, toLinkEntries } from "../../m2/util/careContextBuilder";
 import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
@@ -335,7 +335,7 @@ export const linkConfirm = async (data: LinkConfirmBody, requestId: string) => {
   return logAndAck("m2 link-care-context-confirm", data)
 }
 
-export const consentHipNotify = async (data: ConsentHipNotifyBody) => {
+export const consentHipNotify = async (data: ConsentHipNotifyBody, requestId: string) => {
   const n = data.notification;
   const cd = n?.consentDetail;
 
@@ -372,6 +372,17 @@ export const consentHipNotify = async (data: ConsentHipNotifyBody) => {
       create: { consentId, ...values },
       update: values,
     });
+  }
+
+  if (consentId && requestId) {
+    try {
+      await consentRequestNotify({
+        acknowledgement: { status: "OK", consentId },
+        requestId,
+      });
+    } catch (error) {
+      console.log("consent-hip on-notify ack failed", consentId, error);
+    }
   }
 
   return logAndAck("m2 consent-hip-notify", data)
