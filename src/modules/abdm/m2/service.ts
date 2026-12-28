@@ -409,6 +409,7 @@ export const fetchPatientsRecords = async (tenantId: string, patientId: string) 
 
 
 export const pushHealthInformation = async (transactionId: string) => {
+    console.log("[push] start", transactionId);
     const dataPushDetails = await prisma.abdmHipDataPush.findUnique({ where: { transactionId } });
     if (!dataPushDetails) throw new AppError('Data push details not found', 404);
 
@@ -442,6 +443,7 @@ export const pushHealthInformation = async (transactionId: string) => {
     const effFrom = [from, dateFrom].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).pop() ?? null;
     const effTo = [to, dateTo].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).shift() ?? null;
     const encounters = await fetchRecordsForReferences(patientId, references, effFrom, effTo);
+    console.log("[push] refs", references, "encounters", encounters.length);
 
 
     const patientInput = await fhirInput.patient(patientId);
@@ -580,6 +582,7 @@ export const pushHealthInformation = async (transactionId: string) => {
             },
         });
 
+    console.log("[push] posting", entries.length, "entries to", dataPushUrl);
     try {
         // 1) push the encrypted records to the HIU's data push URL
         await axios.post(
@@ -589,7 +592,9 @@ export const pushHealthInformation = async (transactionId: string) => {
         );
         // 2) tell the gateway the transfer succeeded
         await notify('TRANSFERRED', 'DELIVERED', 'Data delivered');
+        console.log("[push] done", transactionId);
     } catch (error) {
+        console.log("[push] FAILED at post/notify", transactionId, error);
         await notify('FAILED', 'ERRORED', 'Data push failed').catch(() => {});
         throw toAbdmError(error);
     }

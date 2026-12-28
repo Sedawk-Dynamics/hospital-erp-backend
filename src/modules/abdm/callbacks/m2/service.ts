@@ -412,7 +412,7 @@ export const healthInformationRequest = async (data: HealthInformationRequestBod
   }
   if (transactionId) {
   pushHealthInformation(transactionId).catch((error) =>
-    console.log("Hip information push failed", transactionId, error),
+    console.log("Hip information push failed", transactionId, error?.stack || error?.message || error),
   );
 }
   return logAndAck("m2 health-information-request", data)
