@@ -8,6 +8,7 @@ import { error } from "console";
 import { getAbdmCard } from "../m1/service";
 import { randomUUID } from "crypto";
 import { AppError } from "../../../shared/appError";
+import { patient } from "../callbacks/m2/util/fhirInputs";
 
 // purpose code → ABDM's required matching text
 const PURPOSE_TEXT: Record<string, string> = {
@@ -240,6 +241,27 @@ export const healthInformationRequestStatus=async(transactionId:string)=>{
 }
 
 
+export const fetchDataRequestStatus=async(patientId:string)=>{
+  // latest fetch attempt for this patient
+  const dataRequest = await prisma.abdmHiuDataRequest.findFirst({
+    where: { patientId },
+    orderBy: { createdAt: "desc" },
+    select: { status: true, transactionId: true, createdAt: true },
+  });
+  if (!dataRequest) return { status: "NONE" };
+
+  // data actually delivered?
+  const received = dataRequest.transactionId
+    ? await prisma.abdmHiuHealthRecord.count({ where: { transactionId: dataRequest.transactionId } })
+    : 0;
+
+  return {
+    status: dataRequest.status,        // REQUESTED | TRANSFERRED | ...
+    received: received > 0,
+    recordCount: received,
+    requestedAt: dataRequest.createdAt,
+  };
+}
 
 
 

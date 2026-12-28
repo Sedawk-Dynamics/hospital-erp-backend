@@ -153,6 +153,10 @@ export const onHealthInformationTransfer = async (body: TransferBody) => {
       await prisma.abdmHiuHealthRecord.create({
         data: { transactionId, encryptedData: body as any }, // whole raw bundle, decrypt later
       });
+      await prisma.abdmHiuDataRequest.update({
+        where: { transactionId },
+        data: { status: "TRANSFERRED" },
+      });
     }
   }
   return logAndAck("hi-transfer", body);

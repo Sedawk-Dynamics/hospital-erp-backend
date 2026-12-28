@@ -74,8 +74,18 @@ export const notifyHealthInformation=async(req:AuthenticatedRequest,res:Response
 export const healthInformationRequestStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
         const transactionId=req.params.transactionId as string;
-       const result=await service.healthInformationRequestStatus(transactionId);
+        const result=await service.healthInformationRequestStatus(transactionId);
         sendResponse({res,statusCode:200,message:"Health information request status fetched successfully",data:result}) 
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const fetchDataRequestStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const patientId=req.params.patientId as string;
+        const result=await service.fetchDataRequestStatus(patientId);
+        sendResponse({res,statusCode:200,message:"Health information data request status fetched sucsessfully",data:result});
     } catch (error) {
         next(error)
     }
