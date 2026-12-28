@@ -2,7 +2,7 @@
 import { AppError } from "../../../../shared/appError";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../config/database";
-import { patientCarecontext, pushHealthInformation, consentRequestNotify } from "../../m2/service";
+import { patientCarecontext, pushHealthInformation, consentRequestNotify, consentRequestReceivedNotify } from "../../m2/service";
 import { buildPatientCareContexts, toLinkEntries } from "../../m2/util/careContextBuilder";
 import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
@@ -388,7 +388,7 @@ export const consentHipNotify = async (data: ConsentHipNotifyBody, requestId: st
   return logAndAck("m2 consent-hip-notify", data)
 }
 
-export const healthInformationRequest = async (data: HealthInformationRequestBody) => {
+export const healthInformationRequest = async (data: HealthInformationRequestBody, requestId: string) => {
   const transactionId = data?.transactionId;
   const consentId = data.hiRequest?.consent?.id;
   const from = data.hiRequest?.dateRange?.from;
@@ -410,6 +410,22 @@ export const healthInformationRequest = async (data: HealthInformationRequestBod
       update: values,
     })
   }
+
+  // Step: the HIP MUST acknowledge the data request back to ABDM
+  // (sessionStatus ACKNOWLEDGED + the notification's REQUEST-ID). Without this,
+  // ABDM does not complete the flow and never drives the push in the real flow.
+  if (transactionId && requestId) {
+    try {
+      await consentRequestReceivedNotify({
+        transactionId,
+        sessionStatus: "ACKNOWLEDGED",
+        requestId,
+      });
+    } catch (error) {
+      console.log("hip data-request ack failed", transactionId, error);
+    }
+  }
+
   if (transactionId) {
   pushHealthInformation(transactionId).catch((error) =>
     console.log("Hip information push failed", transactionId, error?.stack || error?.message || error),
