@@ -9952,7 +9952,6 @@ model AbdmHiuConsentArtefact {
   createdAt        DateTime          @default(now()) @map("created_at")
 
   consentRequest AbdmHiuConsentRequest @relation(fields: [consentRequestId], references: [consentRequestId])
-  dataRequests   AbdmHiuDataRequest[]
 
   @@map("abdm_hiu_consent_artefact")
 }
@@ -9960,7 +9959,7 @@ model AbdmHiuConsentArtefact {
 model AbdmHiuDataRequest {
   id            String   @id @default(uuid())
   patientId     String   @map("patient_id") // derived from the consent (not from client)
-  artefactId    String   @map("artefact_id") // which consent artefact (FK)
+  artefactId    String   @map("artefact_id") // which consent artefact (granted id; not FK-enforced — artefact-detail table is optional)
   requestId     String   @unique @map("request_id") // your REQUEST-ID for this call
   transactionId String?  @unique @map("transaction_id") // from on-request callback
   privateKey    String   @map("private_key") // to decrypt (keep secure)
@@ -9969,7 +9968,6 @@ model AbdmHiuDataRequest {
   status        String   @default("REQUESTED") // REQUESTED/ACKNOWLEDGED/TRANSFERRED/...
   createdAt     DateTime @default(now()) @map("created_at")
 
-  artefact      AbdmHiuConsentArtefact @relation(fields: [artefactId], references: [artefactId])
   patient       Patient                @relation(fields: [patientId], references: [id])
   healthRecords AbdmHiuHealthRecord[]
 
