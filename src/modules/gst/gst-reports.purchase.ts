@@ -567,8 +567,10 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
   const T4 = 0;
   const C2 = r2(C1 - T4);
 
-  const E = turnover.exemptTurnover;
-  const F = turnover.totalTurnover;
+  // Net of credit notes (M-19): the same exempt turnover GSTR-1 Table 8 and
+  // GSTR-3B 3.1(c) declare. A refunded exempt bill is not exempt turnover.
+  const E = turnover.netExemptTurnover ?? turnover.exemptTurnover;
+  const F = turnover.netTotalTurnover ?? turnover.totalTurnover;
   // D1 — the exempt share of the common credit. This is the number.
   const D1 = F > 0 ? r2((E / F) * C2) : 0;
   // D2 — deemed 5% for non-business use. Nothing here is non-business: a
@@ -668,7 +670,9 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
       const annualT = r2(annualRegister.rows
         .filter((l) => !(l.itcEligibility === 'ineligible' || l.itcEligibility === 'partly'))
         .reduce((t, l) => t + l.taxAmount, 0));
-      const annualRatio = annual.totalTurnover > 0 ? annual.exemptTurnover / annual.totalTurnover : 0;
+      const annualE = annual.netExemptTurnover ?? annual.exemptTurnover;
+      const annualF = annual.netTotalTurnover ?? annual.totalTurnover;
+      const annualRatio = annualF > 0 ? annualE / annualF : 0;
       const annualD1 = r2(annualT * annualRatio);
       return {
         financialYear: fy,
@@ -708,9 +712,9 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
       { step: 'T4', label: 'Used exclusively for taxable supplies', amount: T4,
         source: 'Not recorded — see the note' },
       { step: 'C2', label: 'Common credit', amount: C2, source: 'C1 − T4' },
-      { step: 'E', label: 'Exempt turnover in the period', amount: E,
-        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover' },
-      { step: 'F', label: 'Total turnover in the period', amount: F,
+      { step: 'E', label: 'Exempt turnover in the period (net of credit notes)', amount: E,
+        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover — the GSTR-1 Table 8 figure' },
+      { step: 'F', label: 'Total turnover in the period (net of credit notes)', amount: F,
         source: 'A-7 Exempt, Nil-rated and Non-GST Turnover' },
       { step: 'D1', label: 'Common credit attributable to exempt supplies — REVERSE', amount: D1,
         source: '(E ÷ F) × C2' },
@@ -718,7 +722,7 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
         source: `${NON_BUSINESS_PERCENT}% of C2, where any non-business use exists` },
       { step: 'C3', label: 'Credit the hospital keeps', amount: C3, source: 'C2 − (D1 + D2)' },
     ],
-    exemptRatioPercent: turnover.exemptRatio,
+    exemptRatioPercent: F > 0 ? r2((E / F) * 100) : 0,
     /** Steps 11 and 12 of the section 11.3 working. */
     rule43: capitalGoods,
     annualTrueUp: trueUp,

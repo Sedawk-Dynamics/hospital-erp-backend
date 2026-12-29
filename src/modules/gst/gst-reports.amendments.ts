@@ -97,6 +97,48 @@ function taxOfInvoice(inv: JsonInvoice): number {
   return r2(total);
 }
 
+/**
+ * Table 7 as the file reports it today, from a file of any vintage.
+ *
+ * Two things changed in how the file writes B2C small sales, and neither is an
+ * amendment: an intra-state row now always carries the hospital's own state
+ * (an older file could carry the code typed on the bill), and a credit note on
+ * a small B2C sale is now netted into the Table 7 total instead of sitting in
+ * CDNUR without a `typ`. Both are folded the same way on each side, so a
+ * filed return compares with today's like for like.
+ */
+export function normalisedB2cs(json: Record<string, unknown> | undefined | null, ownState?: string): JsonB2cs[] {
+  if (!json) return [];
+  const own = ownState || String(json.gstin ?? '').slice(0, 2);
+  const acc = new Map<string, JsonB2cs>();
+  const add = (inter: boolean, pos: string, rt: number, v: Record<string, unknown>, sign: number) => {
+    const key = `${inter ? 'INTER' : 'INTRA'}:${pos}:${rt}`;
+    const cur = acc.get(key) ?? { sply_ty: inter ? 'INTER' : 'INTRA', pos, typ: 'OE', rt, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0 };
+    cur.txval = r2(n(cur.txval) + sign * n(v.txval));
+    cur.iamt = r2(n(cur.iamt) + sign * n(v.iamt));
+    cur.camt = r2(n(cur.camt) + sign * n(v.camt));
+    cur.samt = r2(n(cur.samt) + sign * n(v.samt));
+    cur.csamt = r2(n(cur.csamt) + sign * n(v.csamt));
+    acc.set(key, cur);
+  };
+  for (const r of (json.b2cs as JsonB2cs[]) ?? []) {
+    const inter = r.sply_ty === 'INTER';
+    add(inter, !inter && own ? own : r.pos, n(r.rt), r as unknown as Record<string, unknown>, 1);
+  }
+  // An old-style CDNUR note (no `typ`) was a note on a small B2C sale.
+  for (const c of (json.cdnur as Array<Record<string, any>>) ?? []) {
+    if (c.typ) continue;
+    const inter = !!c.pos && !!own && c.pos !== own;
+    const sign = c.ntty === 'D' ? 1 : -1;
+    for (const it of c.itms ?? []) {
+      const d = it.itm_det ?? {};
+      const abs = { txval: Math.abs(n(d.txval)), iamt: Math.abs(n(d.iamt)), camt: Math.abs(n(d.camt)), samt: Math.abs(n(d.samt)), csamt: Math.abs(n(d.csamt)) };
+      add(inter, inter ? String(c.pos) : own || String(c.pos ?? ''), n(d.rt), abs, sign);
+    }
+  }
+  return [...acc.values()];
+}
+
 /** Pull the comparable sections out of a snapshot, whatever vintage it is. */
 function sectionsOf(snapshot: unknown): FiledSections | null {
   const s = snapshot as Record<string, unknown> | null;
@@ -108,7 +150,7 @@ function sectionsOf(snapshot: unknown): FiledSections | null {
   if (!json) return null;
   return {
     b2b: (json.b2b as JsonB2b[]) ?? [],
-    b2cs: (json.b2cs as JsonB2cs[]) ?? [],
+    b2cs: normalisedB2cs(json),
     cdnr: (json.cdnr as JsonNote[]) ?? [],
   };
 }
@@ -218,7 +260,13 @@ export async function getGstr1Amendments(
       const at = new Date(q.filedAt).getTime();
       if (!best || at > best.at) {
         best = {
-          sections: { b2b: decl.b2b ?? [], b2cs: decl.b2cs ?? [], cdnr: decl.cdnr ?? [] },
+          sections: {
+            b2b: decl.b2b ?? [],
+            b2cs: normalisedB2cs(
+              { b2cs: decl.b2cs ?? [], gstin: (q.snapshot as Record<string, any> | null)?.gstr1Json?.gstin },
+            ),
+            cdnr: decl.cdnr ?? [],
+          },
           inPeriod: q.returnPeriod,
           at,
         };
@@ -305,7 +353,7 @@ export async function getGstr1Amendments(
       const j = built.json as Record<string, unknown>;
       now = {
         b2b: (j.b2b as JsonB2b[]) ?? [],
-        b2cs: (j.b2cs as JsonB2cs[]) ?? [],
+        b2cs: normalisedB2cs(j),
         cdnr: (j.cdnr as JsonNote[]) ?? [],
       };
     } catch (err) {
@@ -427,9 +475,14 @@ export async function getGstr1Amendments(
     };
     const wasN = flatNotes(was.cdnr);
     const nowN = flatNotes(now.cdnr);
+    // Compared WITHOUT the sign: a note's value is positive in the file now
+    // (`ntty` carries the direction), and returns filed before that carried a
+    // credit note as a negative figure. The same ₹1,000 note is not an
+    // amendment just because the filed copy wrote it as -1000.
+    const nv = (x: unknown) => Math.abs(n(x));
     for (const [num, a] of wasN) {
       const b = nowN.get(num);
-      const dv = b ? r2(n(b.nt.val) - n(a.nt.val)) : r2(-n(a.nt.val));
+      const dv = b ? r2(nv(b.nt.val) - nv(a.nt.val)) : r2(-nv(a.nt.val));
       if (!b || dv !== 0) {
         rows.push({
           table: '9C',

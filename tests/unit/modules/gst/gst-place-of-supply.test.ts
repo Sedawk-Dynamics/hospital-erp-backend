@@ -155,7 +155,10 @@ describe('goods shipped out of the state to an unregistered buyer', () => {
   it('a credit note follows the original document', async () => {
     seed([ship], [note()]);
     const { json } = await buildGstr1Json(T, PERIOD);
-    expect((json.cdnur as any[])[0]).toMatchObject({ pos: '29', inum: 'INV/ship' });
+    // The sale was a small B2C invoice, so its note is netted into the Table 7
+    // total for place of supply 29 — which comes to nothing — not filed in CDNUR.
+    expect(json.cdnur).toBeUndefined();
+    expect(((json.b2cs as any[]) ?? []).filter((r) => r.pos === '29')).toEqual([]);
     const out: any = buildNoteIrnPayload(note({ recipientGstin: MH }) as any, SELLER);
     expect(out.payload.BuyerDtls.Pos).toBe('29');
     expect(out.payload.ItemList[0]).toMatchObject({ IgstAmt: 180, CgstAmt: 0 });

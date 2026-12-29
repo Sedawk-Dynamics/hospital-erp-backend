@@ -96,6 +96,10 @@ export async function getCreditNoteRegister(tenantId: string, query: SalesReport
       bill: {
         select: {
           billNumber: true, invoiceNumber: true, gstDocumentType: true, billDate: true,
+          isInterState: true, recipientGstin: true,
+          // The invoice's whole value: a note to an unregistered buyer goes to
+          // CDNUR only when the sale it reverses was a B2C large invoice.
+          totalAmount: true,
           status: true,
           // Whether the invoice this note reverses still has lines. Cancelling
           // a counter sale removes them, and a supply that is no longer in the
@@ -145,6 +149,15 @@ export async function getCreditNoteRegister(tenantId: string, query: SalesReport
     againstInvoiceNumber: c.bill?.invoiceNumber ?? null,
     againstBillNumber: c.bill?.billNumber ?? null,
     againstBillDate: c.bill?.billDate ?? null,
+    /**
+     * Whether the supply being reversed was inter-state, and to a registered
+     * buyer — the original bill's own answer. GSTR-1 Table 8 nets a note off
+     * the row its supply was declared in; the note's place-of-supply code alone
+     * cannot say that (a hospital service is supplied where the hospital is).
+     */
+    againstBillInterState: c.bill ? !!c.bill.isInterState : null,
+    againstBillRegistered: c.bill ? !!c.bill.recipientGstin : null,
+    againstBillTotal: c.bill ? n(c.bill.totalAmount) : null,
     againstDocumentType: c.bill?.gstDocumentType ?? null,
     patientId: c.patientId,
     patientName: c.patient ? fullName(c.patient) : null,

@@ -276,3 +276,53 @@ describe('a period reopened for correction (gap 281)', () => {
     expect(out.currentSections?.['102026'].b2b[0].inv[0].val).toBe(12_000);
   });
 });
+
+describe('table 10 — the new Table 7 layout is not an amendment', () => {
+  const b2csRow = (o: Record<string, unknown> = {}) => ({ sply_ty: 'INTRA', pos: '27', typ: 'OE', rt: 5, txval: 8000, iamt: 0, camt: 200, samt: 200, csamt: 0, ...o });
+  const oldNote = { ntty: 'C', nt_num: 'CN/1', nt_dt: '10-09-2026', val: -1050, pos: '27', inum: 'TI/1', itms: [{ num: 1, itm_det: { rt: 5, txval: -1000, iamt: 0, camt: -25, samt: -25, csamt: 0 } }] };
+
+  // Filed before: the small-B2C note sat in CDNUR with no typ and Table 7 was
+  // gross. Built today: the note is netted into Table 7. Same supplies.
+  it('a small-B2C note moved from CDNUR into Table 7 is unchanged', async () => {
+    (prisma.gstFiledPeriod.findMany as any).mockResolvedValue([
+      filedPeriod({ gstin: '27AAPFU0939F1ZV', b2b: [], b2cs: [b2csRow()], cdnur: [oldNote], cdnr: [] }),
+    ]);
+    today = { gstin: '27AAPFU0939F1ZV', b2b: [], b2cs: [b2csRow({ txval: 7000, camt: 175, samt: 175 })], cdnr: [] };
+    const out = await getGstr1Amendments(TENANT);
+    expect(out.rows.filter((r) => r.table === '10')).toHaveLength(0);
+  });
+
+  it("an intra-state row filed under another state's code is unchanged under the hospital's own", async () => {
+    (prisma.gstFiledPeriod.findMany as any).mockResolvedValue([
+      filedPeriod({ gstin: '27AAPFU0939F1ZV', b2b: [], b2cs: [b2csRow({ pos: '33' })], cdnr: [] }),
+    ]);
+    today = { gstin: '27AAPFU0939F1ZV', b2b: [], b2cs: [b2csRow()], cdnr: [] };
+    const out = await getGstr1Amendments(TENANT);
+    expect(out.rows.filter((r) => r.table === '10')).toHaveLength(0);
+  });
+});
+
+describe('table 9C — the sign of a credit note is not an amendment', () => {
+  const nt = (val: number) => ({ ntty: 'C', nt_num: 'CN/29', nt_dt: '10-09-2026', val, pos: '27' });
+
+  // Returns filed before the fix carried a credit note as -1000; the file now
+  // writes it as 1000 with ntty 'C'. Same note, same value.
+  it('a note filed as -1000 and built today as 1000 is unchanged', async () => {
+    (prisma.gstFiledPeriod.findMany as any).mockResolvedValue([
+      filedPeriod({ b2b: [], b2cs: [], cdnr: [{ ctin: CTIN, nt: [nt(-1000)] }] }),
+    ]);
+    today = { b2b: [], b2cs: [], cdnr: [{ ctin: CTIN, nt: [nt(1000)] }] };
+    const out = await getGstr1Amendments(TENANT);
+    expect(out.rows.filter((r) => r.table === '9C')).toHaveLength(0);
+  });
+
+  it('a note whose value really moved is still an amendment', async () => {
+    (prisma.gstFiledPeriod.findMany as any).mockResolvedValue([
+      filedPeriod({ b2b: [], b2cs: [], cdnr: [{ ctin: CTIN, nt: [nt(-1000)] }] }),
+    ]);
+    today = { b2b: [], b2cs: [], cdnr: [{ ctin: CTIN, nt: [nt(1200)] }] };
+    const out = await getGstr1Amendments(TENANT);
+    expect(out.rows.filter((r) => r.table === '9C')).toHaveLength(1);
+    expect(out.rows.find((r) => r.table === '9C')?.difference).toBe(200);
+  });
+});
