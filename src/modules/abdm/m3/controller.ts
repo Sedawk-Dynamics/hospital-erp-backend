@@ -90,3 +90,14 @@ export const fetchDataRequestStatus=async(req:AuthenticatedRequest,res:Response,
         next(error)
     }
 }
+
+export const fetchRecievedRecords=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const transactionId=req.params.transactionId as string;
+        const patientId=req.query.patientId as string;
+        const result=await service.fetchRecievedRecords(transactionId,patientId);
+        sendResponse({res,statusCode:200,message:"Pushed Health Records fetched successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}

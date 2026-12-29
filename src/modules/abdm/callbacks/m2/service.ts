@@ -7,6 +7,7 @@ import { buildPatientCareContexts, toLinkEntries } from "../../m2/util/careConte
 import { patientLinkCarecontext, patientLinkCarecontextOnconfirm, linkCarecontextSms } from "../../m2/service";
 import { patientLinkCarecontextOnconfirmType } from "../../m2/validation";
 import { randomUUID, verify } from "crypto";
+import { recordCallback } from "../shared";
 
 type OnGenerateTokenBody = {
   abhaAddress?: string;
@@ -385,6 +386,12 @@ export const consentHipNotify = async (data: ConsentHipNotifyBody, requestId: st
     }
   }
 
+  await recordCallback("/api/v3/consent/request/hip/notify", data, {
+    requestId,
+    consentId: consentId ?? undefined,
+    status: status ?? undefined,
+  });
+
   return logAndAck("m2 consent-hip-notify", data)
 }
 
@@ -411,9 +418,6 @@ export const healthInformationRequest = async (data: HealthInformationRequestBod
     })
   }
 
-  // Step: the HIP MUST acknowledge the data request back to ABDM
-  // (sessionStatus ACKNOWLEDGED + the notification's REQUEST-ID). Without this,
-  // ABDM does not complete the flow and never drives the push in the real flow.
   if (transactionId && requestId) {
     try {
       await consentRequestReceivedNotify({
@@ -431,6 +435,13 @@ export const healthInformationRequest = async (data: HealthInformationRequestBod
     console.log("Hip information push failed", transactionId, error?.stack || error?.message || error),
   );
 }
+
+  await recordCallback("/api/v3/hip/health-information/request", data, {
+    requestId,
+    transactionId: transactionId ?? undefined,
+    consentId: consentId ?? undefined,
+  });
+
   return logAndAck("m2 health-information-request", data)
 }
 

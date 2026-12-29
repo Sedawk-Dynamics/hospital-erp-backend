@@ -584,18 +584,22 @@ export const pushHealthInformation = async (transactionId: string) => {
 
     console.log("[push] posting", entries.length, "entries to", dataPushUrl);
     try {
-        // 1) push the encrypted records to the HIU's data push URL
         await axios.post(
             dataPushUrl,
             { pageNumber: 1, pageCount: 1, transactionId, entries, keyMaterial },
             { headers: { 'REQUEST-ID': randomUUID(), 'TIMESTAMP': new Date().toISOString() } },
         );
-        // 2) tell the gateway the transfer succeeded
         await notify('TRANSFERRED', 'DELIVERED', 'Data delivered');
+        await prisma.abdmHipDataPush.update({ where: { transactionId }, data: { status: 'TRANSFERRED' } });
+        
+        
+        
+        
         console.log("[push] done", transactionId);
     } catch (error) {
         console.log("[push] FAILED at post/notify", transactionId, error);
         await notify('FAILED', 'ERRORED', 'Data push failed').catch(() => {});
+        await prisma.abdmHipDataPush.update({ where: { transactionId }, data: { status: 'FAILED' } }).catch(() => {});
         throw toAbdmError(error);
     }
 

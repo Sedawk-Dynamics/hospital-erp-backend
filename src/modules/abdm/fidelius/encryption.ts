@@ -41,6 +41,29 @@ export function generateKeyMaterial(): RawKeyMaterial {
 }
 
 /**
+ * Decrypt one pushed entry. We are the requester (HIU); the HIP is the sender.
+ * CLI: d <encrypted-data> <requester-nonce> <sender-nonce> <requester-private-key> <sender-public-key>
+ * @returns the decrypted FHIR bundle as a JSON string.
+ */
+export function decryptBundle(params: {
+    encryptedData: string;
+    requesterPrivateKey: string; // our (HIU) stored private key
+    requesterNonce: string;      // our (HIU) stored nonce
+    senderPublicKey: string;     // HIP's dhPublicKey.keyValue from the push keyMaterial
+    senderNonce: string;         // HIP's nonce from the push keyMaterial
+}): string {
+    const out = runCli([
+        "d",
+        params.encryptedData,
+        params.requesterNonce,
+        params.senderNonce,
+        params.requesterPrivateKey,
+        params.senderPublicKey,
+    ]);
+    return out?.decryptedData ?? out?.data ?? out;
+}
+
+/**
  *
  * @param bundleJson     the FHIR DocumentBundle as a JSON string
  * @param hiuPublicKey   HIU's dhPublicKey.keyValue (x509 base64) from the request callback

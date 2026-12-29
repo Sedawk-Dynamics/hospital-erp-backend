@@ -1,5 +1,8 @@
 import { prisma } from "../../../../config/database";
 import { AbdmConsentStatus } from "@prisma/client";
+import { hiuOnNotify, consentDetails, notifyHealthInformation } from "../../m3/service";
+import { abdmConfig } from "../../core/config";
+import { recordCallback } from "../shared";
 
 type CallbackBody = {
   response?: { requestId?: string };
@@ -55,11 +58,10 @@ type TransferBody = { transactionId?: string; [k: string]: unknown };
 
 
 const logAndAck = (tag: string, body: CallbackBody) => {
-    console.log(`[ABDM ${tag}]`, JSON.stringify(body));
     return { acknowledged: true, requestId: body?.response?.requestId ?? null };
 };
 
-// on-init: carries consentRequest.id (store it) OR error
+// on
 export const onConsentRequestInit = async (body: OnInitBody) => {
     const requestId = body.response?.requestId;
     if (requestId && body.consentRequest?.id) {
@@ -68,6 +70,7 @@ export const onConsentRequestInit = async (body: OnInitBody) => {
             data: { consentRequestId: body.consentRequest.id },
         });
     }
+    await recordCallback("/api/v3/hiu/consent/request/on-init", body, { consentId: body.consentRequest?.id ?? undefined });
     return logAndAck("on-init", body);
 }
 
@@ -84,18 +87,46 @@ export const onConsentRequestStatus = async (body: OnStatusBody) => {
     return logAndAck("on-status", body);
 }
 
-// notify: APPROVED / DENIED / REVOKED → carries the consent artefact id(s)
-export const onConsentRequestNotify = async (body: NotifyBody) => {
+export const onConsentRequestNotify = async (body: NotifyBody, requestId?: string) => {
     const consentRequestId = body.notification?.consentRequestId;
     const status = body.notification?.status;
-    // Store ALL artefact ids at once — one consent can produce several (plural rule).
-    const artefactIds = (body.notification?.consentArtefacts ?? []).map(a => a.id);
+    const artefactIds = (body.notification?.consentArtefacts ?? []).map(a => a.id).filter(Boolean) as string[];
     if (consentRequestId && status) {
         await prisma.abdmHiuConsentRequest.update({
             where: { consentRequestId },
             data: { status: status as AbdmConsentStatus, artefactIds },
         });
+
+        for (const artefactId of artefactIds) {
+            await prisma.abdmHiuConsentArtefact.upsert({
+                where: { artefactId },
+                create: { artefactId, consentRequestId, status: status as AbdmConsentStatus },
+                update: { status: status as AbdmConsentStatus },
+            });
+        }
+        if (status === "GRANTED") {
+            for (const artefactId of artefactIds) {
+                try {
+                    await consentDetails({ hiuId: abdmConfig.hiuId, consentId: artefactId });
+                } catch (e) {
+                    console.log("consent fetch failed", artefactId, e);
+                }
+            }
+        }
     }
+    await recordCallback("/api/v3/hiu/consent/request/notify", body, { requestId, consentId: consentRequestId, status });
+
+    if (requestId) {
+        try {
+            await hiuOnNotify({
+                acknowledgement: artefactIds.map(id => ({ status: "OK", consentId: id })),
+                response: { requestId },
+            });
+        } catch (e) {
+            console.log("hiu on-notify ack failed", requestId, e);
+        }
+    }
+
     return logAndAck("notify", body);
 }
 
@@ -111,6 +142,8 @@ export const onConsentFetch = async (body: OnFetchBody) => {
             where: { artefactIds: { has: artefactId } },
         });
         if (req?.consentRequestId) {
+            const hipId = (detail?.hip as { id?: string } | undefined)?.id ?? null;
+            const eraseAt = (detail?.permission as { dataEraseAt?: string } | undefined)?.dataEraseAt;
             const data = {
                 status: status as AbdmConsentStatus,
                 hiTypes: detail?.hiTypes ?? [],
@@ -118,6 +151,8 @@ export const onConsentFetch = async (body: OnFetchBody) => {
                 permission: (detail?.permission ?? undefined) as any,
                 careContexts: (detail?.careContexts ?? undefined) as any,
                 hip: (detail?.hip ?? undefined) as any,
+                hipId,
+                dataEraseAt: eraseAt ? new Date(eraseAt) : null,
                 raw: (detail ?? undefined) as any,
             };
             await prisma.abdmHiuConsentArtefact.upsert({
@@ -127,6 +162,7 @@ export const onConsentFetch = async (body: OnFetchBody) => {
             });
         }
     }
+    await recordCallback("/api/v3/hiu/consent/on-fetch", body, { consentId: artefactId ?? undefined, status });
     return logAndAck("on-fetch", body);
 }
 
@@ -142,6 +178,12 @@ export const onHealthInformationRequest = async (body: OnRequestBody) =>{
             status: sessionStatus },
         });
     }
+    await recordCallback("/api/v3/hiu/health-information/on-request", body, {
+        requestId,
+        transactionId: transactionId ?? undefined,
+        status: sessionStatus,
+        error: body.error?.message,
+    });
     return logAndAck("hi-on-request", body);
 }
 
@@ -151,13 +193,45 @@ export const onHealthInformationTransfer = async (body: TransferBody) => {
     const dataReq = await prisma.abdmHiuDataRequest.findUnique({ where: { transactionId } });
     if (dataReq) {
       await prisma.abdmHiuHealthRecord.create({
-        data: { transactionId, encryptedData: body as any }, // whole raw bundle, decrypt later
+        data: {
+          transactionId,
+          consentArtefactId: dataReq.artefactId ?? undefined, // link for revoke/erase cleanup
+          encryptedData: body as any,                         // whole raw bundle, decrypt later
+        },
       });
       await prisma.abdmHiuDataRequest.update({
         where: { transactionId },
         data: { status: "TRANSFERRED" },
       });
+
+      // HIU acknowledges receipt back to ABDM (notifier HIU, per-careContext hiStatus)
+      const entries = (body.entries as { careContextReference?: string }[] | undefined) ?? [];
+      const refs = [...new Set(entries.map((e) => e.careContextReference).filter(Boolean) as string[])];
+      if (dataReq.artefactId) {
+        try {
+          await notifyHealthInformation({
+            notification: {
+              consentId: dataReq.artefactId,
+              transactionId,
+              doneAt: new Date().toISOString(),
+              notifier: { type: "HIU", id: abdmConfig.hiuId },
+              statusNotification: {
+                sessionStatus: "OK",
+                hipId: abdmConfig.hipId,
+                statusResponses: refs.map((careContextReference) => ({
+                  careContextReference,
+                  hiStatus: "OK",
+                  description: "Received",
+                })),
+              },
+            },
+          });
+        } catch (e) {
+          console.log("hiu receipt notify failed", transactionId, e);
+        }
+      }
     }
   }
+  await recordCallback("/api/v3/hiu/health-information/transfer", body, { transactionId: transactionId ?? undefined });
   return logAndAck("hi-transfer", body);
 };

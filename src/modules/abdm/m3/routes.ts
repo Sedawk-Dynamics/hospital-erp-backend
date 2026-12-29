@@ -68,3 +68,10 @@ m3Routes.get('/data-request/status/:patientId',
     requirePermission('patients','create'),
     controller.fetchDataRequestStatus
 )
+
+
+m3Routes.get('/records/:transactionId'
+    ,authenticate,
+    requirePermission("patients","create"),
+    controller.fetchRecievedRecords
+)
