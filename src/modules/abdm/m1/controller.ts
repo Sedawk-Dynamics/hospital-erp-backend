@@ -3,8 +3,9 @@ import { NextFunction } from "express";
 import { Response } from "express";
 import * as service from './service';
 import { sendResponse } from "../../../shared/apiResponse";
-import { abhaAddressType, sendAadharOtpType, sendMobileOtpType, verifyAadharOtpType, verifyMobileOtpType } from "./validation";
+import { abhaAddressType, loginAbhaNumberType, loginMobileOtpType, selectAbhaType, sendAadharOtpType, sendMobileOtpType, verifyAadharOtpType, verifyLoginMobileOtpType, verifyMobileOtpType } from "./validation";
 import { getToken } from "../core/gateway-token";
+import { responseEncoding } from "node_modules/axios/index.cjs";
 
 export const sendAadhaarOtp=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
@@ -90,3 +91,70 @@ export const downloadAbhaCard = async (req: AuthenticatedRequest, res: Response,
     res.send(Buffer.from(pdf));
   } catch (error) { next(error); }
 };
+
+export const loginWithMobileNumber=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.loginWithMobileNumber(req.body as loginMobileOtpType);
+        sendResponse({res,statusCode:200,message:"Otp sent successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const verifyMobilePhoneOtp=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.verifyMobilePhoneOtp(req.body as verifyLoginMobileOtpType);
+        sendResponse({res,statusCode:200,message:"Otp verified successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const selectAbha=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.selectAbha(req.body as selectAbhaType);
+        sendResponse({res,statusCode:200,message:"Profile verified successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+
+
+export const loginAbhaNumber=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.loginAbhaNumber(req.body as loginAbhaNumberType);
+        sendResponse({res,statusCode:200,message:"Otp sent successfully to aadhar number successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+
+export const veriyAbhaNumber=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.veriyAbhaNumber(req.body as any);
+        sendResponse({res,statusCode:200,message:"Abha number verified successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+
+export const loginAbhaNumberMobile=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.loginAbhaNumberMobile(req.body as loginAbhaNumberType);
+        sendResponse({res,statusCode:200,message:"Otp sent to mobile  successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const veriyAbhaNumberMobile=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.veriyAbhaNumberMobile(req.body as any);
+        sendResponse({res,statusCode:200,message:"Abha number verified successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}

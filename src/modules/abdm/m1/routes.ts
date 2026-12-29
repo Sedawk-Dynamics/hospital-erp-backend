@@ -9,6 +9,10 @@ import {
   sendMobileOtpSchema,
   verifyMobileOtpSchema,
   abhaAddressSchema,
+  loginMobileOtpSchema,
+  verifyLoginMobileOtpSchema,
+  selectAbhaSchema,
+  loginAbhaNumberSchema,
 } from './validation';
 
 export const m1Routes = Router();
@@ -95,4 +99,57 @@ m1Routes.get(
   controller.downloadAbhaCard,
 );
 
+
+m1Routes.post('/mobile/login/request/otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(loginMobileOtpSchema),
+  controller.loginWithMobileNumber
+)
+
+m1Routes.post('/mobile/login/verify/otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(verifyLoginMobileOtpSchema),
+  controller.verifyMobilePhoneOtp
+)
+
+m1Routes.post('/mobile/profile/verify/user',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(selectAbhaSchema),
+  controller.selectAbha
+)
+
+
+m1Routes.post('/abha/login/request/aadhar-otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(loginAbhaNumberSchema),
+  controller.loginAbhaNumber
+)
+
+
+m1Routes.post('/abha/login/verify/aadhar-otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(selectAbhaSchema),
+  controller.veriyAbhaNumber
+)
+
+
+m1Routes.post('/abha/login/request/mobile-otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(loginAbhaNumberSchema),
+  controller.loginAbhaNumberMobile
+)
+
+
+m1Routes.post('/abha/login/verify/mobile-otp',
+  authenticate,
+  requirePermission('patients','create'),
+  validate(selectAbhaSchema),
+  controller.veriyAbhaNumberMobile
+)
 

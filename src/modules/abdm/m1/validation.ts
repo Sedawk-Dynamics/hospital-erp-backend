@@ -39,11 +39,46 @@ export const abhaAddressSchema = z.object({
 })
 })
 
+// Login to an existing ABHA by registered mobile — step 1: send OTP
+export const loginMobileOtpSchema = z.object({
+  body: z.object({
+    phone: z.string().regex(/^\d{10}$/, 'Mobile must be 10 digits'),
+  })
+})
+
+// Login to an existing ABHA by registered mobile — step 2: verify OTP
+export const verifyLoginMobileOtpSchema = z.object({
+  body: z.object({
+    otp: z.string().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+    txnId: z.string().min(1, 'txnId is required'),
+  })
+})
+
+// Login to an existing ABHA by registered mobile — step 3: select the ABHA account
+export const selectAbhaSchema = z.object({
+  body: z.object({
+    abhaNumber: z.string().min(1, 'ABHA number is required'),
+    txnId: z.string().min(1, 'txnId is required'),
+    tToken: z.string().min(1, 'T-token is required'),
+  })
+})
+
+// Login with ABHA number via Aadhaar OTP — step 1: send OTP (ABHA number only)
+export const loginAbhaNumberSchema = z.object({
+  body: z.object({
+    abhaNumber: z.string().regex(/^\d{2}-?\d{4}-?\d{4}-?\d{4}$/, 'ABHA number must be 14 digits'),
+  })
+})
+
 export type sendAadharOtpType=z.infer<typeof sendAadhaarOtpSchema>['body'];
 export type verifyAadharOtpType=z.infer<typeof verifyAadhaarOtpSchema>['body'];
 export type sendMobileOtpType=z.infer<typeof sendMobileOtpSchema>['body'];
 export type verifyMobileOtpType=z.infer<typeof verifyAadhaarOtpSchema>['body'];
 export type abhaAddressType=z.infer<typeof abhaAddressSchema>['body'];
+export type loginMobileOtpType=z.infer<typeof loginMobileOtpSchema>['body'];
+export type verifyLoginMobileOtpType=z.infer<typeof verifyLoginMobileOtpSchema>['body'];
+export type selectAbhaType=z.infer<typeof selectAbhaSchema>['body'];
+export type loginAbhaNumberType=z.infer<typeof loginAbhaNumberSchema>['body'];
 
 
 
