@@ -597,6 +597,17 @@ export async function getGstr3bSummary(tenantId: string, query: SalesReportQuery
     cgst: outward.cgstAmount,
     sgst: outward.sgstAmount,
   };
+  // A head below zero is credit owed back — goods returned or written off
+  // beyond that head's credit this period. It is a liability on that head and
+  // is set off, like any other, from the credit that remains.
+  const reversalAddedToLiability = { igst: 0, cgst: 0, sgst: 0 };
+  for (const h of ['igst', 'cgst', 'sgst'] as const) {
+    if (ledger[h] < 0) {
+      reversalAddedToLiability[h] = r2(-ledger[h]);
+      due[h] = r2(due[h] - ledger[h]);
+      ledger[h] = 0;
+    }
+  }
   const use = (from: 'igst' | 'cgst' | 'sgst', against: 'igst' | 'cgst' | 'sgst') => {
     const amount = r2(Math.min(ledger[from], due[against]));
     if (amount <= 0) return 0;
@@ -628,10 +639,18 @@ export async function getGstr3bSummary(tenantId: string, query: SalesReportQuery
     outwardNonGst: r2(exempt.nonGst.taxableValue + reversed.non_gst.taxableValue),
     /** 4 — input tax credit, after the Rule 42/43 reversal. */
     inputTaxCredit: {
+      /** Credit before goods returned or written off — T less what is blocked. */
+      beforeReturns: r2(itc.creditAvailable + itc.returnedCredit.total),
+      /** Tax on goods returned to suppliers, written off or expired (B-6, step R). */
+      returnedOrWrittenOff: itc.returnedCredit.total,
+      /** True when B-6 could not be read and nothing was taken off. */
+      returnedUnreadable: itc.returnedCredit.unreadable,
       available: itc.creditAvailable,
       reversed: itc.reversal.total,
       net: netItc,
     },
+    /** Credit owed back beyond this period's credit, added to the tax payable head by head. */
+    reversalAddedToLiability,
     /**
      * What is actually payable in cash once credit is set off — head by head,
      * in the statutory order.

@@ -190,7 +190,7 @@ describe('getItcReversalWorking (B-3)', () => {
     (prisma.drugBatch.findMany as any).mockResolvedValue([batch()]);
     const r = await getItcReversalWorking(TENANT);
     expect(r.working.map((w) => w.step)).toEqual([
-      'T', 'T1', 'T2', 'T3', 'C1', 'T4', 'C2', 'E', 'F', 'D1', 'D2', 'C3',
+      'T', 'T1', 'T2', 'T3', 'R', 'C1', 'T4', 'C2', 'E', 'F', 'D1', 'D2', 'C3',
     ]);
     // Every figure names where it came from, so an auditor can follow it
     // rather than rebuild it.
@@ -413,5 +413,177 @@ describe('B-6 pharmacy write-offs and the CGST / SGST / IGST split (gap 273)', (
     ]);
     const r = await getPurchaseReturns(TENANT);
     expect(r.pharmacyWriteOffs[0]).toMatchObject({ taxToReverse: 18, cgstAmount: 9, sgstAmount: 9 });
+  });
+});
+
+// ── Credit on goods returned to suppliers comes off before Rule 42 ──────────
+//
+// The hospital buys 10 boxes at ₹100 + 12% (credit ₹120) and sends 1 box back:
+// ₹12 of that credit has to go back. B-6 always worked this out; B-2, B-3 and
+// GSTR-3B started from the full ₹120 as if nothing had been returned.
+describe('goods returned to suppliers reduce the credit (B-3, B-2, GSTR-3B)', () => {
+  const tenBoxes = () => batch({ quantityReceived: 10, purchasePrice: 100 });
+  const oneBoxBack = (over: Record<string, unknown> = {}, batchOver: Record<string, unknown> = {}) => ({
+    id: 'r-box', createdAt: new Date('2026-09-20T00:00:00Z'), quantity: 1, reason: 'Damaged box',
+    status: 'processed', creditNoteNumber: 'SUP/CN/91', creditAmount: 112, batchNumber: 'B-1', expiryDate: null,
+    inputGstPercent: 12, inputTaxableValue: 100, inputCgst: 6, inputSgst: 6, inputIgst: 0,
+    drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+    supplier: { id: 's1', name: 'Acme Pharma', gstNumber: VALID_GSTIN, stateCode: '27' },
+    drugBatch: {
+      purchasePrice: 100, purchaseDiscountPercent: 0, gstPercent: 12, invoiceNumber: 'SUP/001',
+      invoiceDate: new Date('2026-09-05T00:00:00Z'), itcEligibility: 'eligible',
+      supplier: { gstNumber: VALID_GSTIN }, drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+      ...batchOver,
+    },
+    ...over,
+  });
+  // The register, the expired-stock list and the write-off lookup all read
+  // drug batches; only the register query has no `quantityInStock` or `id` filter.
+  const seed = (purchases: unknown[], returns: unknown[]) => {
+    (prisma.drugBatch.findMany as any).mockImplementation(async (args: any) =>
+      args?.where?.quantityInStock || args?.where?.id ? [] : purchases);
+    (prisma.drugReturn.findMany as any).mockResolvedValue(returns);
+    (prisma.drugStockWriteOff.findMany as any).mockResolvedValue([]);
+    (prisma.stockTransaction.findMany as any).mockResolvedValue([]);
+    (prisma.creditNote.findMany as any).mockResolvedValue([]);
+  };
+
+  it('takes the ₹12 on the returned box off the ₹120 credit', async () => {
+    seed([tenBoxes()], [oneBoxBack()]);
+    const r = await getItcReversalWorking(TENANT);
+    const step = (k: string) => r.working.find((w) => w.step === k)!;
+    expect(step('T').amount).toBe(120);
+    expect(step('R')).toMatchObject({ amount: 12, source: expect.stringMatching(/1 vendor return/) });
+    expect(step('C1')).toMatchObject({ amount: 108, source: 'T − (T1 + T2 + T3) − R' });
+    expect(r.creditAvailable).toBe(108);
+    expect(r.creditAvailableByHead).toEqual({ cgst: 54, sgst: 54, igst: 0 });
+    expect(r.returnedCredit).toMatchObject({ total: 12, vendorReturns: 1, unreadable: false });
+    expect(r.netCreditAvailable).toBe(108);
+    expect(r.creditToPayBack).toBe(0);
+  });
+
+  it('applies Rule 42 to what is left, not to the returned box', async () => {
+    seed([tenBoxes()], [oneBoxBack()]);
+    (prisma.bill.findMany as any).mockResolvedValue([
+      billWith([
+        { gstTreatment: 'taxable', taxPercent: 5, taxableValue: 8000, taxAmount: 400, totalAmount: 8400 },
+        { gstTreatment: 'exempt', taxableValue: 2000, totalAmount: 2000 },
+      ]),
+    ]);
+    const r = await getItcReversalWorking(TENANT);
+    // 20% exempt: 20% of 108, not of 120.
+    expect(r.working.find((w) => w.step === 'C2')!.amount).toBe(108);
+    expect(r.reversal.d1).toBe(21.6);
+    expect(r.netCreditAvailable).toBe(86.4);
+    expect(r.netCreditByHead).toEqual({ cgst: 43.2, sgst: 43.2, igst: 0 });
+  });
+
+  it('shows the return as its own rung on the B-2 ladder', async () => {
+    seed([tenBoxes()], [oneBoxBack()]);
+    const r = await getItcSummary(TENANT);
+    const rung = (k: string) => r.ladder.find((x) => x.key === k)!;
+    expect(rung('gross').amount).toBe(120);
+    expect(rung('returned').amount).toBe(12);
+    expect(rung('eligible').amount).toBe(108);
+    expect(r.ladder.map((x) => x.key)).toEqual(['gross', 'ineligible', 'returned', 'reversals', 'eligible', 'claimed', 'remaining']);
+  });
+
+  it('claims the reduced credit in GSTR-3B and shows the return beside it', async () => {
+    seed([tenBoxes()], [oneBoxBack()]);
+    const { getGstr3bSummary } = await import('../../../../src/modules/gst/gst-reports.returns');
+    const g = await getGstr3bSummary(TENANT);
+    expect(g.inputTaxCredit).toMatchObject({
+      beforeReturns: 120, returnedOrWrittenOff: 12, returnedUnreadable: false, available: 108, reversed: 0, net: 108,
+    });
+    expect(g.reversalAddedToLiability).toEqual({ igst: 0, cgst: 0, sgst: 0 });
+  });
+
+  it('gives nothing back for a rejected return — the goods never left', async () => {
+    seed([tenBoxes()], [oneBoxBack({ status: 'rejected' })]);
+    const b6 = await getPurchaseReturns(TENANT);
+    expect(b6.returns).toHaveLength(1);
+    expect(b6.returns[0].notCounted).toBe('rejected');
+    expect(b6.totals).toMatchObject({ returns: 0, taxToReverse: 0, totalTaxToReverse: 0, returnsNotCounted: 1 });
+    const r = await getItcReversalWorking(TENANT);
+    expect(r.creditAvailable).toBe(120);
+  });
+
+  it('gives nothing back on goods whose credit was blocked when bought', async () => {
+    const blocked = batch({ quantityReceived: 10, purchasePrice: 100, itcEligibility: 'ineligible', itcBlockedReason: 's.17(5)' });
+    seed([blocked], [oneBoxBack({}, { itcEligibility: 'ineligible' })]);
+    const r = await getItcReversalWorking(TENANT);
+    // Blocked in T3 already; taking it off again in R would count it twice.
+    expect(r.working.find((w) => w.step === 'T3')!.amount).toBe(120);
+    expect(r.working.find((w) => w.step === 'R')!.amount).toBe(0);
+    expect(r.creditAvailable).toBe(0);
+  });
+
+  it('treats goods from a supplier with no valid GSTIN as credit never taken', async () => {
+    seed([tenBoxes()], [oneBoxBack({ supplier: { id: 's2', name: 'Local', gstNumber: null, stateCode: null } },
+      { supplier: { gstNumber: null } })]);
+    const b6 = await getPurchaseReturns(TENANT);
+    expect(b6.returns[0].notCounted).toBe('credit_not_taken');
+    expect(b6.totals.totalTaxToReverse).toBe(0);
+  });
+
+  it('owes the excess when more goes back than the month gave', async () => {
+    // Bought last month, returned this month: no purchase in the period.
+    seed([], [oneBoxBack()]);
+    const r = await getItcReversalWorking(TENANT);
+    expect(r.creditAvailable).toBe(-12);
+    expect(r.working.find((w) => w.step === 'C2')!.amount).toBe(0);
+    expect(r.working.find((w) => w.step === 'X')).toMatchObject({ amount: 12 });
+    expect(r.creditToPayBack).toBe(12);
+    expect(r.netCreditAvailable).toBe(-12);
+    expect(r.netCreditByHead).toEqual({ cgst: -6, sgst: -6, igst: 0 });
+
+    const { getGstr3bSummary } = await import('../../../../src/modules/gst/gst-reports.returns');
+    const g = await getGstr3bSummary(TENANT);
+    expect(g.reversalAddedToLiability).toEqual({ igst: 0, cgst: 6, sgst: 6 });
+    expect(g.payableByHead).toEqual({ igst: 0, cgst: 6, sgst: 6 });
+    expect(g.netTaxPayable).toBe(12);
+    expect(g.creditCarriedForward).toBe(0);
+
+    const b2 = await getItcSummary(TENANT);
+    expect(b2.ladder.find((x) => x.key === 'eligible')!.amount).toBe(-12);
+  });
+
+  it('sets the owed head off against credit left on another head', async () => {
+    // IGST credit this month; a CGST + SGST purchase returned from last month.
+    const igstBatch = batch({ quantityReceived: 10, purchasePrice: 100, inputCgst: 0, inputSgst: 0, inputIgst: 120 });
+    seed([igstBatch], [oneBoxBack()]);
+    const { getGstr3bSummary } = await import('../../../../src/modules/gst/gst-reports.returns');
+    const g = await getGstr3bSummary(TENANT);
+    expect(g.reversalAddedToLiability).toEqual({ igst: 0, cgst: 6, sgst: 6 });
+    // IGST credit pays CGST, then SGST — nothing in cash.
+    expect(g.payableByHead).toEqual({ igst: 0, cgst: 0, sgst: 0 });
+    expect(g.creditCarriedForward).toBe(108);
+  });
+
+  it('says so, and takes nothing off, when B-6 cannot be read', async () => {
+    seed([tenBoxes()], []);
+    (prisma.drugReturn.findMany as any).mockRejectedValue(new Error('db down'));
+    const r = await getItcReversalWorking(TENANT);
+    expect(r.returnedCredit.unreadable).toBe(true);
+    expect(r.working.find((w) => w.step === 'R')).toMatchObject({ amount: 0, source: expect.stringMatching(/could not be read/) });
+    expect(r.notes[0]).toMatch(/has NOT been taken off/);
+    expect(r.creditAvailable).toBe(120);
+  });
+});
+
+// A batch that expires later in the period is still saleable today — its
+// credit is not lost until it does expire, and B-3 takes this off the credit.
+describe('B-6 expired stock — only what has already expired', () => {
+  it('never asks for batches expiring after today', async () => {
+    (prisma.drugReturn.findMany as any).mockResolvedValue([]);
+    (prisma.drugStockWriteOff.findMany as any).mockResolvedValue([]);
+    (prisma.stockTransaction.findMany as any).mockResolvedValue([]);
+    (prisma.drugBatch.findMany as any).mockResolvedValue([]);
+    await getPurchaseReturns(TENANT, { from: '2020-01-01', to: '2999-12-31' } as never);
+    const expiredQuery = (prisma.drugBatch.findMany as any).mock.calls
+      .map((c: any[]) => c[0]?.where)
+      .find((w: any) => w?.quantityInStock);
+    expect(expiredQuery.expiryDate.lte.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(expiredQuery.expiryDate.gte).toBeInstanceOf(Date);
   });
 });
