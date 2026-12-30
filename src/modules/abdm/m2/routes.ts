@@ -27,7 +27,7 @@ m2Routes.post('/link/context/notify',
     authenticate,
     requirePermission("patients","create"),
     validate(linkContextNotifySchema),
-    controller.linkCarecontext
+    controller.linkContextNotify
 )
 
 m2Routes.post('/link/sms/notify',
@@ -35,28 +35,6 @@ m2Routes.post('/link/sms/notify',
     requirePermission("patients","create"),
     validate(linkContextSmsNotifySchema),
     controller.linkCarecontextSms
-)
-
-/* FLOW - 3 */
-m2Routes.post('/patient/care-context/on-discover',
-    authenticate,
-    requirePermission("patients","create"),
-    validate(patientCarecontextSchema),
-    controller.patientCarecontext
-)
-
-m2Routes.post('/patient/link/care-context/on-init',
-    authenticate,
-    requirePermission("patients","create"),
-    validate(patientLinkCarecontextSchema),
-    controller.patientLinkCarecontext
-)
-
-m2Routes.post('/patient/link/care-context/on-confirm',
-    authenticate,
-    requirePermission("patients","create"),
-    validate(patientLinkCarecontextOnconfirmSchema),
-    controller.patientLinkCarecontextOnconfirm
 )
 
 /* FLOW - 4 */
@@ -68,8 +46,6 @@ m2Routes.post('/consent/request/hip/on-notify',
 )
 
 m2Routes.post('/health-information/hip/on-request',
-    authenticate,
-    requirePermission("patients","create"),
     validate(consentReqRecievedSchema),
     controller.consentRequestReceivedNotify
 )
@@ -80,3 +56,6 @@ m2Routes.post('/health-information/notify',
     validate(healthInformationTransferSchema),
     controller.healthInformationTransferNotify
 )
+
+
+m2Routes.get('/linkable-records/:patientId',authenticate,requirePermission('patients',"create"),controller.fetchPatientsRecords);

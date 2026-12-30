@@ -99,9 +99,9 @@ clinicalRoutes.patch('/admissions/:id/assign-bed', authenticate, requirePermissi
 // an unassigned admission stayed on nobody's list forever.
 // Gated by ROLE for the same reason as /type below: nurses hold no
 // admissions:update, and granting it would also open PUT /admissions/:id.
-clinicalRoutes.patch('/admissions/:id/doctor', authenticate, requireRoles('doctor', 'front_desk', 'admin', 'super_admin', 'nurse_admin'), validate(assignAdmissionDoctorSchema), controller.assignAdmissionDoctor);
+clinicalRoutes.patch('/admissions/:id/doctor', authenticate, requireRoles('doctor', 'front_desk', 'admin', 'hospital_manager', 'super_admin', 'nurse_admin'), validate(assignAdmissionDoctorSchema), controller.assignAdmissionDoctor);
 
-clinicalRoutes.patch('/admissions/:id/type', authenticate, requireRoles('front_desk', 'admin', 'super_admin', 'doctor', 'nurse', 'nurse_admin'), validate(changeAdmissionTypeSchema), controller.changeAdmissionType);
+clinicalRoutes.patch('/admissions/:id/type', authenticate, requireRoles('front_desk', 'admin', 'hospital_manager', 'super_admin', 'doctor', 'nurse', 'nurse_admin'), validate(changeAdmissionTypeSchema), controller.changeAdmissionType);
 // Discharge is the CASH COUNTER's action, not the doctor's. The doctor's
 // sign-off is publishing the discharge summary, which now only marks the
 // admission ready; Front Desk / Billing then clears the bill and discharges
@@ -110,7 +110,7 @@ clinicalRoutes.patch('/admissions/:id/type', authenticate, requireRoles('front_d
 // Gated by ROLE, not by `admissions:update`: billing_admin / cashier have no
 // admissions permissions at all, and granting them the module-wide update right
 // would also open PUT /admissions/:id. Same precedent as /admissions/:id/type.
-clinicalRoutes.patch('/admissions/:id/discharge', authenticate, requireRoles('front_desk', 'billing_admin', 'cashier', 'admin', 'super_admin'), validate(dischargePatientSchema), controller.dischargePatient);
+clinicalRoutes.patch('/admissions/:id/discharge', authenticate, requireRoles('front_desk', 'billing_admin', 'cashier', 'admin', 'hospital_manager', 'super_admin'), validate(dischargePatientSchema), controller.dischargePatient);
 
 // --- Transfers ---
 // Moving an admitted patient. Gated on its own permission rather than

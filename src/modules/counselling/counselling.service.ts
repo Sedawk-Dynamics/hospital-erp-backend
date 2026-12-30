@@ -20,7 +20,7 @@ import type {
 // counsellor (gap #200), and New Session booked a doctor appointment (#298).
 
 /** Roles whose holders may be assigned a counselling session. */
-export const COUNSELLOR_ROLE_NAMES = ['counsellor', 'admin'] as const;
+export const COUNSELLOR_ROLE_NAMES = ['counsellor', 'admin', 'hospital_manager'] as const;
 
 const ENTITY = 'counselling_session';
 

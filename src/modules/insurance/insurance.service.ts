@@ -728,6 +728,51 @@ export async function verifyPolicy(tenantId: string, id: string) {
 // Insurance Claims
 // ============================================================
 
+/**
+ * ADMIN-287 (decided 18 Dec 2026): a claim can never ask for more than the
+ * bill. The live claims on one bill — primary and any secondary / top-up, but
+ * not rejected, cancelled or replaced ones — together may not exceed it.
+ * A claim larger than its bill is what pushed Receivables' "other payer
+ * balance" below zero.
+ *
+ * A draft (running IP) bill's header total can lag its lines, so its ceiling
+ * is the larger of the header and the lines.
+ */
+export async function assertClaimFitsBill(
+  tenantId: string,
+  billId: string,
+  amount: number,
+  excludeClaimIds: string[] = [],
+) {
+  const bill = await prisma.bill.findFirst({
+    where: { id: billId, tenantId },
+    select: { billNumber: true, status: true, totalAmount: true },
+  });
+  if (!bill) return;
+  let ceiling = round2(decNum(bill.totalAmount));
+  if (String(bill.status) === 'draft') {
+    const lines = await prisma.billItem.aggregate({ where: { billId }, _sum: { totalAmount: true } });
+    ceiling = Math.max(ceiling, round2(decNum(lines?._sum?.totalAmount)));
+  }
+  const others = await prisma.insuranceClaim.findMany({
+    where: {
+      tenantId,
+      billId,
+      status: { notIn: ['rejected', ...CLAIM_VOID_STATUSES] as any },
+      ...(excludeClaimIds.length ? { id: { notIn: excludeClaimIds } } : {}),
+    },
+    select: { claimNumber: true, claimAmount: true },
+  });
+  const claimedElsewhere = round2((others ?? []).reduce((s, c) => s + decNum(c.claimAmount), 0));
+  const room = round2(Math.max(0, ceiling - claimedElsewhere));
+  if (round2(amount) <= room + 0.005) return;
+  const rupees = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const message = claimedElsewhere > 0
+    ? `The claim (${rupees(amount)}) is more than bill ${bill.billNumber} has left to claim: the bill is ${rupees(ceiling)} and other live claims on it (${others.map((c) => c.claimNumber).filter(Boolean).join(', ')}) already claim ${rupees(claimedElsewhere)}, so at most ${rupees(room)} can be claimed.`
+    : `The claim (${rupees(amount)}) is more than bill ${bill.billNumber} (${rupees(ceiling)}). A claim cannot be higher than the bill.`;
+  throw AppError.badRequest(message, 'CLAIM_ABOVE_BILL');
+}
+
 export async function createClaim(tenantId: string, userId: string, data: CreateClaimInput) {
   const insuranceCase = data.insuranceCaseId
     ? await prisma.insuranceCase.findFirst({
@@ -765,6 +810,7 @@ export async function createClaim(tenantId: string, userId: string, data: Create
   if (!bill) {
     throw AppError.notFound('Bill not found');
   }
+  await assertClaimFitsBill(tenantId, data.billId, decNum(data.claimAmount));
 
   // Policy validity
   const now = new Date();
@@ -1165,6 +1211,10 @@ export async function updateClaim(tenantId: string, id: string, data: UpdateClai
     throw AppError.badRequest('Can only update a claim before it enters review');
   }
 
+  if (data.claimAmount !== undefined) {
+    await assertClaimFitsBill(tenantId, existing.billId, decNum(data.claimAmount), [existing.id]);
+  }
+
   const updateData: any = {};
   if (data.claimAmount !== undefined) updateData.claimAmount = data.claimAmount;
   if (data.notes !== undefined) updateData.rejectionReason = data.notes;
@@ -1497,6 +1547,8 @@ export async function resubmitClaim(
     : null;
 
   const newAmount = data.claimAmount ?? decNum(original.claimAmount);
+  // The original is frozen as `resubmitted`, so it does not count against the bill.
+  await assertClaimFitsBill(tenantId, original.billId, decNum(newAmount), [original.id]);
   const split = computeResponsibility(
     newAmount,
     decNum(policy?.coPayPercent),

@@ -201,7 +201,13 @@ describe('verifyPhoneChange', () => {
     const result = await authService.verifyPhoneChange('user-1', { phone: '9876543210', code }, { tenantId: 'tenant-hosp' });
 
     expect(result.phone).toBe('+919876543210');
-    expect(user.updateMany).toHaveBeenCalledWith({ where: { email: 'asha@example.com' }, data: { phone: '+919876543210' } });
+    // A staff account updates itself and its linked accounts only (same email
+    // AND same password, gap #002): another hospital may hold an account with
+    // this email that is not Asha's.
+    expect(user.updateMany).toHaveBeenCalledWith({
+      where: { email: 'asha@example.com', passwordHash: 'hash', tenant: { slug: { not: '__platform__' } } },
+      data: { phone: '+919876543210' },
+    });
     expect(store.has('phone-change:user-1')).toBe(false);
     expect(auditCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -218,6 +224,13 @@ describe('verifyPhoneChange', () => {
 
     // Single use.
     await expectAppError(authService.verifyPhoneChange('user-1', { phone: '9876543210', code }), 400, 'OTP_EXPIRED');
+  });
+
+  it('an owner phone change reaches all their rows, platform and hospital copies', async () => {
+    user.findUnique.mockResolvedValue({ ...ME, tenant: { slug: '__platform__' } });
+    await authService.requestPhoneChange('user-1', { phone: '9876543210' });
+    await authService.verifyPhoneChange('user-1', { phone: '9876543210', code: sentCode() });
+    expect(user.updateMany).toHaveBeenCalledWith({ where: { email: 'asha@example.com' }, data: { phone: '+919876543210' } });
   });
 
   it('rejects a wrong code without changing anything', async () => {

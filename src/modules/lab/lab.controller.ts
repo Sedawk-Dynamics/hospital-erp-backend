@@ -4,7 +4,7 @@ import { sendResponse, sendPaginatedResponse } from '../../shared/apiResponse';
 import * as labService from './lab.service';
 import * as labTemplates from './lab-templates.service';
 import * as labUnits from './lab-units.service';
-import { getCatalogQualityFlags as getCatalogQualityFlagsService } from './lab-catalog-quality';
+import { getCatalogQualityFlags as getCatalogQualityFlagsService } from './lab-catalog-review.service';
 
 // ============================================================
 // Test Catalog

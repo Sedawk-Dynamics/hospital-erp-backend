@@ -242,9 +242,10 @@ describe('#264: a taxed service with no SAC blocks the bill', () => {
     p.bill.findUnique.mockImplementation(async () => ({ tenantId: T, status: current.status }));
     p.bill.update.mockImplementation(async (a: any) => { current = { ...current, ...a.data }; return current; });
     p.insuranceClaim.count.mockResolvedValue(0);
-    p.otRequest.findMany.mockResolvedValue([
-      { id: 'ot1', patientId: 'pat', status: 'completed', procedureName: 'Laser OT', surgeon: null, doctor: null, createdAt: new Date(), scheduledDate: null,
-        serviceTariff: { id: 't1', sacCode: null, gstTreatment: 'taxable', gstRatePercent: 18, isCosmetic: true, gstApproved: true } },
+    p.otRequest.findMany.mockResolvedValue([]);
+    p.visit.findMany.mockResolvedValue([
+      { id: 'v1', visitType: 'op', visitDate: new Date(), createdAt: new Date(), status: 'completed', admission: null, appointment: null,
+        doctor: { consultationFee: 500, freeFollowUpDays: 0, departmentId: null, specialization: null, user: { firstName: 'A', lastName: 'B' } } },
     ]);
     p.billItem.findFirst.mockResolvedValue(null);
     p.billItem.create.mockResolvedValue({ id: 'pulled-1' });
@@ -420,5 +421,26 @@ describe('#358: a cosmetic scan cannot be released at 0%', () => {
     p.serviceTariff.findMany.mockResolvedValue([{ ...tariff, gstApproved: true }]);
     await refreshDraftBillTax(T, 'b1');
     expect(p.billItem.update.mock.calls[0][0].data).toMatchObject({ requiresTaxResolution: false, taxPercent: 18, hsnSacCode: '999799', gstTreatment: 'taxable' });
+  });
+});
+
+// #312: an old draft line must not go out with CGST and SGST a paisa apart.
+describe('finalising a draft whose line was saved with an odd paisa', () => {
+  const oldLine = () => line({
+    description: 'Strip', category: 'pharmacy', hsnSacCode: '3005', taxInclusive: true, unitPrice: 1.15, taxPercent: 5,
+    taxableValue: 1.1, taxAmount: 0.05, cgstRate: 2.5, cgstAmount: 0.03, sgstRate: 2.5, sgstAmount: 0.02, totalAmount: 1.15,
+  });
+  const money = () => p.billItem.update.mock.calls.map((c: any[]) => c[0].data).find((d: any) => 'cgstAmount' in d);
+
+  it('issues it with equal halves and the same price', async () => {
+    seed(bill([oldLine()]));
+    await finalizeBill(T, U, 'b1');
+    expect(money()).toMatchObject({ cgstAmount: 0.03, sgstAmount: 0.03, taxAmount: 0.06, taxableValue: 1.09, totalAmount: 1.15 });
+  });
+
+  it('leaves a reopened invoice as it was issued', async () => {
+    seed(bill([oldLine()], { invoiceNumber: 'INV/1', placeOfSupplyStateCode: '33' }));
+    await finalizeBill(T, U, 'b1');
+    expect(money()).toBeUndefined();
   });
 });

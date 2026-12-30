@@ -39,6 +39,11 @@ export async function authenticate(req: AuthenticatedRequest, _res: Response, ne
 
   // 2. Resolve tenant override (async) — non-blocking, errors are silently skipped
   //    so a DB hiccup doesn't break auth for every request.
+  //    Only the super admin may work in any hospital this way. An admin may only
+  //    move into a hospital their own account owns: the admin role alone used
+  //    to be enough, so any hospital's admin could read and change any other
+  //    hospital's data by sending its id (gap #002: a session sees only its
+  //    own hospital). Anything else keeps the hospital in the token.
   const headerTenantId = req.headers['x-tenant-id'] as string | undefined;
   if (
     headerTenantId &&
@@ -51,7 +56,15 @@ export async function authenticate(req: AuthenticatedRequest, _res: Response, ne
         select: { id: true, isActive: true },
       });
 
-      if (tenant && tenant.isActive) {
+      const allowed =
+        !!tenant?.isActive &&
+        (payload.roles.includes('super_admin') ||
+          !!(await prisma.tenantOwner.findFirst({
+            where: { userId: payload.userId, tenantId: headerTenantId },
+            select: { id: true },
+          })));
+
+      if (allowed) {
         req.user.tenantId = headerTenantId;
       }
     } catch {

@@ -33,3 +33,6 @@ export const encrypt = async (value: string): Promise<string> => {
 
   return encrypted.toString('base64');
 };
+
+
+encrypt("uppalmayank070202@sbx");

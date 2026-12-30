@@ -2,6 +2,7 @@ import { prisma } from '../../config/database';
 import { AppError } from '../../shared/appError';
 import { getPaginationParams } from '../../shared/pagination';
 import { resolvePersonPatientIds } from '../../shared/patient-identity';
+import { mergeLinks } from './patients.merge.service';
 import { TEMP_MRN_PREFIX } from '../../shared/temporary-patient';
 import { ACTIVE_ADMISSION_STATUSES } from '../../shared/admission-status';
 
@@ -205,7 +206,12 @@ export async function getPatientFile(actor: FileActor, patientId: string) {
     (ACTIVE_ADMISSION_STATUSES as readonly string[]).includes(a.status),
   );
 
+  // Gap 031: a duplicate merged into another record points there; a kept
+  // record lists the MRNs merged into it, which still find it.
+  const merge = await mergeLinks(tenantId, patient);
+
   return {
+    merge,
     access: {
       // The UI says which of these it is, so nobody wonders why a colleague
       // sees a different list.

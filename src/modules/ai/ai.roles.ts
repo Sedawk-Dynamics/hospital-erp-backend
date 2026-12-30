@@ -52,6 +52,9 @@ export function normalizeRole(slug: string): string {
   if (DOCTOR_SPECIALIZATIONS.has(n)) return 'doctor';
   // A pathologist signs/verifies lab reports — same surface as a lab supervisor.
   if (n === 'pathologist') return 'lab_supervisor';
+  // The Hospital Manager uses the admin's screens (staff accounts aside), so
+  // the assistant answers them as it answers the admin.
+  if (n === 'hospital_manager') return 'admin';
   return n;
 }
 

@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { prisma } from '../../../../src/config/database';
 import { clearGstMasterCache } from '../../../../src/modules/gst/gst-resolver.service';
-import { billOtRequest } from '../../../../src/modules/billing/billing.service';
+import { billOtRequest, pullChargesToBill } from '../../../../src/modules/billing/billing.service';
+import { canBillOt } from '../../../../src/modules/compliance/ot-rules';
 
 const TENANT = 'tenant-1';
 const USER = 'user-1';
 const OT = 'ot-1';
 
-// Gap 352 (retest): Complete / OT Billing posts the case through billOtRequest.
+// Gap 352 (retest): the front desk posts the case through billOtRequest.
 // A ₹0 tariff posts one labelled no-charge line, component tariffs post one
 // line per component, and the single procedure amount is never added on top.
 describe('billOtRequest — OT charge lines (gap 352)', () => {
@@ -63,7 +64,7 @@ describe('billOtRequest — OT charge lines (gap 352)', () => {
 
   it('still refuses a case with no price at all', async () => {
     (prisma.serviceTariff.findFirst as any).mockResolvedValue(null);
-    await expect(billOtRequest(TENANT, OT, USER)).rejects.toThrow('Set a billing amount');
+    await expect(billOtRequest(TENANT, OT, USER)).rejects.toThrow(/Choose the surgery price/);
   });
 
   it('an already-billed case (any component anchor) is not posted again', async () => {
@@ -73,5 +74,45 @@ describe('billOtRequest — OT charge lines (gap 352)', () => {
     expect(prisma.billItem.create).not.toHaveBeenCalled();
     const where = (prisma.billItem.findFirst as any).mock.calls[0][0].where;
     expect(where.referenceType.in).toContain('ot_request_surgeon');
+  });
+
+  it('uses the price picked from the list instead of a typed amount, and records who added it', async () => {
+    (prisma.serviceTariff.findFirst as any).mockResolvedValue(tariff({ id: 't-9' }));
+    (prisma.otRequest.update as any).mockImplementation(async ({ data }: any) => ({
+      id: OT, patientId: 'p-1', procedureName: 'Appendectomy', billingAmount: 99, ...data,
+    }));
+    await billOtRequest(TENANT, OT, USER, { serviceTariffId: 't-9' });
+    expect((prisma.otRequest.update as any).mock.calls[0][0].data).toEqual({ serviceTariffId: 't-9', billingAmount: null });
+    expect(createdLines().map((l: any) => Number(l.unitPrice))).toEqual([18000]);
+    expect((prisma.auditLog.create as any).mock.calls[0][0].data).toMatchObject({ userId: USER, entityId: OT });
+  });
+
+  it('refuses a price that is not a surgery price of this hospital', async () => {
+    (prisma.serviceTariff.findFirst as any).mockResolvedValue(null);
+    await expect(billOtRequest(TENANT, OT, USER, { serviceTariffId: 't-x' })).rejects.toThrow(/price list/);
+    const where = (prisma.serviceTariff.findFirst as any).mock.calls[0][0].where;
+    expect(where).toMatchObject({ tenantId: TENANT, isActive: true, category: { in: ['surgery', 'procedure'] } });
+    expect(prisma.billItem.create).not.toHaveBeenCalled();
+  });
+
+  it('adds to a bill that was already generated, and leaves it generated', async () => {
+    (prisma.serviceTariff.findFirst as any).mockResolvedValue(tariff());
+    const bill: any = { id: 'bill-1', tenantId: TENANT, status: 'pending', admissionId: 'adm-1', billDate: new Date() };
+    (prisma.bill.findFirst as any).mockImplementation(async ({ where }: any) => (where.status === 'draft' ? null : { ...bill }));
+    (prisma.bill.update as any).mockImplementation(async ({ data }: any) => Object.assign(bill, data));
+    await billOtRequest(TENANT, OT, USER);
+    expect(createdLines()).toHaveLength(1);
+    expect(bill.status).toBe('pending');
+  });
+
+  it('is never swept onto a bill by a general pull', async () => {
+    const line = { referenceType: 'ot_request', referenceId: OT, description: 'Surgery', quantity: 1, unitPrice: 18000 };
+    const res = await pullChargesToBill(TENANT, 'bill-1', [line]);
+    expect(res).toMatchObject({ added: 0, skipped: ['Surgery'] });
+  });
+
+  it('is only for the front desk and those who run the hospital', () => {
+    expect(['front_desk', 'admin', 'hospital_manager', 'super_admin'].every((r) => canBillOt([r]))).toBe(true);
+    expect(canBillOt(['doctor', 'nurse', 'billing_admin', 'cashier'])).toBe(false);
   });
 });

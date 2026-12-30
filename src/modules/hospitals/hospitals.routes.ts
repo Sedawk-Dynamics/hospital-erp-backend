@@ -7,13 +7,16 @@ import {
   createHospitalSchema,
   updateHospitalSchema,
   hospitalIdParamSchema,
+  groupKpisSchema,
+  copyMastersPreviewSchema,
+  copyMastersRunSchema,
 } from './hospitals.validation';
 
 const router = Router();
 
-// Create a hospital (super_admin or admin)
-// After switchHospital the JWT role includes 'admin', so we allow it here.
-// The service layer handles ownership + subscription limit checks.
+// Create a hospital (super_admin or admin). An owner adds hospitals on their
+// own, with no approval, up to their plan's limit (gap #002); the service
+// checks they already own one, that the plan is active, and the limit.
 router.post(
   '/',
   authenticate,
@@ -41,6 +44,36 @@ router.get(
   '/my/limit',
   authenticate,
   hospitalsController.getHospitalLimit,
+);
+
+// Combined KPIs across every hospital I own (gap #002). Only my own hospitals
+// are read, so no role gate beyond login. Must stay above /my/:id, whose UUID
+// check would otherwise reject "kpis".
+router.get(
+  '/my/kpis',
+  authenticate,
+  validate(groupKpisSchema),
+  hospitalsController.getGroupKpis,
+);
+
+// Copy masters (services, tariffs, rooms, roles) from one of my hospitals to
+// another (gap #002, Group Settings). Owners only: the service also checks the
+// caller owns BOTH hospitals. Preview changes nothing; run copies exactly what
+// the preview showed, and writes the audit log in both hospitals.
+router.post(
+  '/copy-masters/preview',
+  authenticate,
+  requireRoles('admin'),
+  validate(copyMastersPreviewSchema),
+  hospitalsController.previewCopyMasters,
+);
+
+router.post(
+  '/copy-masters/run',
+  authenticate,
+  requireRoles('admin'),
+  validate(copyMastersRunSchema),
+  hospitalsController.runCopyMasters,
 );
 
 // Get a specific hospital I own

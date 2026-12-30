@@ -1,12 +1,8 @@
-// NRCeS Health Document Record bundle builder.
-// The generic wrapper for an uploaded document (any scanned file / PDF).
-// Pure function: map your DB rows -> these inputs, then call build.
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
 
-// ---- inputs (dynamic) ----
 export type HealthDocumentRecordInput = {
     bundleIdentifierSystem?: string;            // default http://hip.in
     date?: string;                              // ISO; default now

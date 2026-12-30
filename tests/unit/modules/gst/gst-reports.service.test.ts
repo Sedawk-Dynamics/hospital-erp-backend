@@ -254,3 +254,56 @@ describe('getAdvancesReport', () => {
     expect(where.paymentDate.lte.toISOString()).toBe('2026-09-30T23:59:59.999Z');
   });
 });
+
+// Gap item 283: the register balance of each stay against its deposit ledger.
+describe('getAdvancesReport — deposit ledger check', () => {
+  beforeEach(() => {
+    // Earlier tests queue one-off results; start this block from a clean mock.
+    for (const m of [prisma.payment.findMany, prisma.payment.count, prisma.admission.findMany, prisma.admission.findFirst, prisma.refund.findMany] as any[]) m.mockReset();
+    (prisma.payment.count as any).mockResolvedValue(0);
+    (prisma.payment.findMany as any).mockResolvedValue([]);
+    (prisma.admission.findMany as any).mockResolvedValue([]);
+    (prisma.refund.findMany as any).mockResolvedValue([]);
+  });
+  const deposit = (over: Record<string, unknown> = {}) =>
+    advance({ id: 'dep-1', transactionId: 'IPDEPRCPT:adm-1', amount: 1000, voucherNumber: 'RV/1', ...over });
+  const ledger = (available: number) => {
+    (prisma.admission.findFirst as any).mockResolvedValue({ depositAmount: available });
+  };
+
+  it('agrees when the stay holds what the register shows', async () => {
+    seed([deposit()], [{ id: 'use-1', sourceAdvancePaymentId: 'dep-1', paymentType: 'regular', amount: 300, paymentDate: new Date(), taxAmount: 0, voucherNumber: null, bill: null }]);
+    (prisma.payment.count as any).mockResolvedValue(1);
+    // The stay: 1,000 on file, 300 of it applied to the bill.
+    (prisma.admission.findFirst as any).mockResolvedValue({ depositAmount: 1000 });
+    (prisma.payment.findMany as any).mockResolvedValueOnce([{ id: 'ap-1', amount: 300 }]);
+    const r = await getAdvancesReport(TENANT);
+    expect(r.rows[0]).toMatchObject({ admissionId: 'adm-1', balance: 700 });
+    expect(r.ledgerCheck).toMatchObject({ compared: 1, outsidePeriod: 0, agrees: true, differences: [] });
+  });
+
+  it('names a stay whose deposit use is not linked to its receipt', async () => {
+    seed([deposit()]);
+    (prisma.payment.count as any).mockResolvedValue(1);
+    ledger(600);
+    const r = await getAdvancesReport(TENANT);
+    expect(r.ledgerCheck?.agrees).toBe(false);
+    expect(r.ledgerCheck?.differences[0]).toMatchObject({ registerBalance: 1000, ledgerBalance: 600, difference: 400 });
+  });
+
+  it('names a stay holding a deposit that has no receipt at all', async () => {
+    seed([]);
+    (prisma.admission.findMany as any).mockResolvedValue([
+      { id: 'adm-9', depositAmount: 1000, patient: { firstName: 'Anita', lastName: 'Sharma', mrn: 'M9' } },
+    ]);
+    const r = await getAdvancesReport(TENANT);
+    expect(r.ledgerCheck?.differences[0]).toMatchObject({ patientName: 'Anita Sharma', registerBalance: 0, ledgerBalance: 1000 });
+  });
+
+  it('does not compare a stay with deposits outside the dates', async () => {
+    seed([deposit()]);
+    (prisma.payment.count as any).mockResolvedValue(2);
+    const r = await getAdvancesReport(TENANT, { from: '2026-09-01', to: '2026-09-30' });
+    expect(r.ledgerCheck).toMatchObject({ compared: 0, outsidePeriod: 1, agrees: true });
+  });
+});

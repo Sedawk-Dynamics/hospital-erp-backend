@@ -20,7 +20,7 @@ import { getPatientCreditStatus } from '../pharmacy/pharmacy.service';
 // batch against the indent, then administers). A TTO indent is dispensed in full
 // packs and flagged for the final discharge bill.
 
-const PHARMACY_OP_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin', 'pharmacist']);
+const PHARMACY_OP_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin', 'pharmacist']);
 
 function assertPharmacyOperator(roles: string[], action: string) {
   if (!roles.some((r) => PHARMACY_OP_ROLES.has(r))) {

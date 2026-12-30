@@ -18,7 +18,7 @@ import { formatQty, qtyUnitsOf, UNIT_SELECT, type QtyUnits } from '../pharmacy/p
 // the consumed cost is posted to the patient's bill and the unused units are
 // reversed into active pharmacy stock.
 
-const PHARMACY_OP_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin', 'pharmacist']);
+const PHARMACY_OP_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin', 'pharmacist']);
 
 // Surgical preference-card templates are shared OT + pharmacy MASTER DATA: both
 // the pharmacy (admin) and the OT nurse maintain them. Any authenticated staff

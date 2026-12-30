@@ -38,6 +38,7 @@ describe('cross-role clinical reads', () => {
     ['nurse', 'appointments', 'read', 'B1  nurse OPD queue'],
     ['nurse', 'visits', 'read', 'B1  nurse OPD queue'],
     ['doctor', 'vitals', 'update', 'A5  doctor amends a nurse-recorded vital'],
+    ['doctor', 'ot_requests', 'approve', 'doctor schedules OT like the OT desk'],
   ])('%s can %s:%s — %s', (role, module, action) => {
     expect(has(role, module, action)).toBe(true);
   });

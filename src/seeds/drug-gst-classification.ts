@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { recordItemRateChanges, type ItemRateChangeRow } from '../modules/gst/gst-rate-log';
 import {
   DRUG_GST_CLASSIFIER_VERSION,
   inferCatalogDrugGst,
@@ -100,6 +101,7 @@ async function classifyFormularies(db: PrismaClient): Promise<number> {
       },
       select: {
         id: true,
+        tenantId: true,
         drugName: true,
         genericName: true,
         composition: true,
@@ -114,6 +116,9 @@ async function classifyFormularies(db: PrismaClient): Promise<number> {
     if (!rows.length) break;
 
     const groups = new Map<string, { patch: Patch; ids: string[] }>();
+    // Gap item 279: every rate, HSN or treatment the classifier fills in is a
+    // change to that hospital's item, and is logged as one.
+    const logged: ItemRateChangeRow[] = [];
     for (const row of rows) {
       const inferred = inferCatalogDrugGst({
         type: 'drug',
@@ -137,6 +142,23 @@ async function classifyFormularies(db: PrismaClient): Promise<number> {
       const group = groups.get(key) ?? { patch, ids: [] };
       group.ids.push(row.id);
       groups.set(key, group);
+      if (row.tenantId) {
+        const before = {
+          rate: row.taxPercent == null ? null : Number(row.taxPercent),
+          code: row.hsnCode ?? null,
+          treatment: row.gstTreatment ?? null,
+        };
+        logged.push({
+          tenantId: row.tenantId, itemType: 'drug', itemId: row.id, itemName: row.drugName,
+          before,
+          after: {
+            rate: patch.gstRate !== undefined ? Number(patch.gstRate) : before.rate,
+            code: patch.hsnCode !== undefined ? (patch.hsnCode ?? null) : before.code,
+            treatment: patch.gstTreatment !== undefined ? (patch.gstTreatment ?? null) : before.treatment,
+          },
+          reason: 'Filled in by the medicine GST classifier (GST notification rules)',
+        });
+      }
     }
 
     for (const group of groups.values()) {
@@ -148,6 +170,7 @@ async function classifyFormularies(db: PrismaClient): Promise<number> {
       const result = await db.drugFormulary.updateMany({ where: { id: { in: group.ids } }, data });
       changed += result.count;
     }
+    await recordItemRateChanges(logged);
   }
   return changed;
 }

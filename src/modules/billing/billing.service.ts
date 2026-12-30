@@ -4,6 +4,7 @@ import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
 import { isAdvanceBucket } from '../../shared/charge-bill';
+import { canBillOt } from '../compliance/ot-rules';
 import { nextBillNumberInSeries } from '../../shared/bill-number';
 import { getPaginationParams } from '../../shared/pagination';
 import { fullName } from '../../shared/person-name';
@@ -34,6 +35,7 @@ import {
   assertSupplyTypeFitsLines,
   assertTaxedServicesHaveSac,
   placeOfSupplyFor,
+  equalHalvesFor,
   resplitLine,
   sacWarningFor,
   serviceLinesWithoutSac,
@@ -720,30 +722,57 @@ export function receivableSplit(
  *
  *   approvedReceivable  claimOutstanding() over approved / part-approved /
  *                       part-settled claims — Insurance → Outstanding
- *   awaitingDecision    claimAwaitingDecision() — claimed amount still with
- *                       the payer for a decision
+ *   awaitingDecision    the payer's covered share of claims still with the
+ *                       payer for a decision (claimAwaitingDecision() status)
  *   otherPayer          whatever of the bill-ledger outstanding neither covers
- *                       (no live claim decision behind it, or a claim figure
- *                       that differs from the bill's insurer share)
+ *                       (no live claim decision behind it)
  *
  * The three always add up to the line's outstanding, so the payer total still
- * reconciles to the rupee.
+ * reconciles to the rupee — and none of them can go below zero (ADMIN-287).
+ *
+ * ADMIN-287 retest: "other payer balance −₹2,25,591". Two things made the
+ * claim figures larger than what the payer still owes on the bill:
+ *   - a pending claim was counted at its full claimed amount, which includes
+ *     the co-pay and deductible the PATIENT pays, while the payer row only
+ *     carries the payer's covered share of the bill;
+ *   - a claim (or two live claims together) larger than the bill.
+ * So a pending claim now counts at its covered share, and the claim figures
+ * are capped at the line's outstanding (approved first, then awaiting). What a
+ * claim says above that is reported apart as `claimAboveBill` — never inside
+ * the sum — so staff can open those claims and correct them.
  */
-export function classifyPayerOutstanding(outstanding: number, claims: ClaimMoneyFields[]) {
+export function classifyPayerOutstanding(
+  outstanding: number,
+  claims: Array<ClaimMoneyFields & { coveredAmount?: unknown }>,
+) {
   const live = claims.filter((c) => !isVoidClaim(String(c.status)));
-  const approvedReceivable = r2(live.reduce((sum, c) => sum + claimOutstanding(c), 0));
-  const awaitingDecision = r2(live.reduce((sum, c) => sum + claimAwaitingDecision(c), 0));
+  const approvedRaw = r2(live.reduce((sum, c) => sum + claimOutstanding(c), 0));
+  const awaitingRaw = r2(
+    live.reduce((sum, c) => {
+      const claimed = claimAwaitingDecision(c);
+      if (claimed <= 0) return sum;
+      const covered = Number(c.coveredAmount ?? 0);
+      return sum + (Number.isFinite(covered) && covered > 0 ? Math.min(covered, claimed) : claimed);
+    }, 0),
+  );
+  const room = Math.max(0, r2(outstanding));
+  const approvedReceivable = r2(Math.min(approvedRaw, room));
+  const awaitingDecision = r2(Math.min(awaitingRaw, r2(room - approvedReceivable)));
   return {
     approvedReceivable,
     awaitingDecision,
-    otherPayer: r2(outstanding - approvedReceivable - awaitingDecision),
+    otherPayer: r2(room - approvedReceivable - awaitingDecision),
+    /** Approved-but-unpaid claim money above what the bill still owes (part of Insurance → Outstanding). */
+    approvedAboveBill: r2(approvedRaw - approvedReceivable),
+    /** Every claim rupee (approved or pending payer share) above what the bill still owes. Not in any sum. */
+    claimAboveBill: r2(approvedRaw + awaitingRaw - approvedReceivable - awaitingDecision),
   };
 }
 
 /** Every headline figure on the Receivables tab — each opens the bills behind it (gap 287). */
 export const RECEIVABLE_FIGURES = [
   'billed', 'received', 'adjusted', 'disallowed', 'writtenOff', 'outstanding',
-  'approvedReceivable', 'awaitingDecision', 'otherPayer', 'patientOutstanding',
+  'approvedReceivable', 'awaitingDecision', 'otherPayer', 'patientOutstanding', 'claimAboveBill',
 ] as const;
 export type ReceivableFigure = (typeof RECEIVABLE_FIGURES)[number];
 
@@ -769,6 +798,10 @@ export interface ReceivableLine {
   approvedReceivable: number;
   awaitingDecision: number;
   otherPayer: number;
+  /** ADMIN-287: approved claim money above what the bill still owes. */
+  approvedAboveBill: number;
+  /** ADMIN-287: claim money (approved or pending) above what the bill still owes — reported, never summed. */
+  claimAboveBill: number;
 }
 
 interface ReceivableQuery {
@@ -865,6 +898,8 @@ async function loadReceivableLines(tenantId: string, query: ReceivableQuery): Pr
         approvedReceivable: 0,
         awaitingDecision: 0,
         otherPayer: 0,
+        approvedAboveBill: 0,
+        claimAboveBill: 0,
       });
     }
   }
@@ -914,6 +949,8 @@ export async function getCreditSettlements(
     approvedReceivableAmount: number;
     awaitingDecisionAmount: number;
     otherPayerAmount: number;
+    /** ADMIN-287: claim figures above what the bills still owe (not part of outstanding). */
+    claimAboveBillAmount: number;
     oldestBillDate?: Date;
   };
   const grouped: Record<string, Row> = {};
@@ -934,6 +971,7 @@ export async function getCreditSettlements(
       approvedReceivableAmount: 0,
       awaitingDecisionAmount: 0,
       otherPayerAmount: 0,
+      claimAboveBillAmount: 0,
       oldestBillDate: l.billDate,
     });
     g.totalAdmissions += 1;
@@ -946,6 +984,7 @@ export async function getCreditSettlements(
     g.approvedReceivableAmount = r2(g.approvedReceivableAmount + l.approvedReceivable);
     g.awaitingDecisionAmount = r2(g.awaitingDecisionAmount + l.awaitingDecision);
     g.otherPayerAmount = r2(g.otherPayerAmount + l.otherPayer);
+    g.claimAboveBillAmount = r2(g.claimAboveBillAmount + l.claimAboveBill);
     if (l.billDate < (g.oldestBillDate ?? new Date())) g.oldestBillDate = l.billDate;
   }
 
@@ -978,6 +1017,8 @@ export async function getCreditSettlements(
   const totalApprovedReceivable = sumLines('approvedReceivable');
   const totalAwaitingDecision = sumLines('awaitingDecision');
   const totalOtherPayer = sumLines('otherPayer');
+  const totalClaimAboveBill = sumLines('claimAboveBill');
+  const totalApprovedAboveBill = r2(lines.reduce((s, l) => s + l.approvedAboveBill, 0));
   const totalPayerOutstanding = r2(totalOutstanding - totalPatientOutstanding);
 
   // Cancelled bills are not receivables; reported beside the reconciliation so
@@ -992,7 +1033,16 @@ export async function getCreditSettlements(
     // line — summed by the same helper Insurance uses.
     prisma.insuranceClaim.findMany({
       where: { tenantId, status: { in: [...CLAIM_RECEIVABLE_STATUSES] } },
-      select: { status: true, claimAmount: true, approvedAmount: true, paidAmount: true, writtenOffAmount: true },
+      select: {
+        status: true, claimAmount: true, approvedAmount: true, paidAmount: true, writtenOffAmount: true,
+        id: true, claimNumber: true,
+        bill: {
+          select: {
+            id: true, billNumber: true, status: true,
+            patient: { select: { firstName: true, lastName: true, mrn: true } },
+          },
+        },
+      },
     }),
   ]);
 
@@ -1018,9 +1068,50 @@ export async function getCreditSettlements(
     payerReconciliationDifference: r2(totalPayerOutstanding - totalApprovedReceivable - totalAwaitingDecision - totalOtherPayer),
     /** Insurance → Outstanding over all live claims (ignores the payer-type / search filters). */
     insuranceOutstanding: computeClaimTotals(receivableClaims ?? []).outstanding,
+    /** ADMIN-287: claim figures above what the open bills still owe — reported, not summed. */
+    totalClaimAboveBill,
+    /** ADMIN-287: the approved part of that, which Insurance → Outstanding does count. */
+    totalApprovedAboveBill,
+    /** ADMIN-287: approved, unpaid claims whose bill is no longer open — the rest of the Insurance difference. */
+    insuranceOnClosedBills: claimsOnClosedBills(receivableClaims ?? []),
   };
 
   return { settlements: paginated, total, page, limit, stats };
+}
+
+/**
+ * ADMIN-287: Insurance → Outstanding counts an approved, unpaid claim even when
+ * its bill is already paid or closed, so Receivables (open bills only) can
+ * never show it. Named here, claim by claim, so the difference between the two
+ * screens is explained instead of being a bare number.
+ */
+function claimsOnClosedBills(
+  claims: Array<ClaimMoneyFields & {
+    id?: string; claimNumber?: string | null;
+    bill?: { id: string; billNumber: string; status: unknown; patient?: { firstName: string | null; lastName: string | null; mrn: string | null } | null } | null;
+  }>,
+) {
+  const OPEN = new Set(['pending', 'partially_paid']);
+  const rows = claims
+    .filter((c) => !OPEN.has(String(c.bill?.status ?? '')))
+    .map((c) => ({
+      claimId: c.id ?? null,
+      claimNumber: c.claimNumber ?? null,
+      claimStatus: String(c.status),
+      billId: c.bill?.id ?? null,
+      billNumber: c.bill?.billNumber ?? null,
+      billStatus: c.bill ? String(c.bill.status) : null,
+      patientName: c.bill?.patient ? fullName(c.bill.patient, 'Patient') : null,
+      mrn: c.bill?.patient?.mrn ?? null,
+      outstanding: claimOutstanding(c),
+    }))
+    .filter((r) => r.outstanding >= 0.01)
+    .sort((a, b) => b.outstanding - a.outstanding);
+  return {
+    count: rows.length,
+    amount: r2(rows.reduce((s, r) => s + r.outstanding, 0)),
+    claims: rows.slice(0, 50),
+  };
 }
 
 /**
@@ -1359,6 +1450,17 @@ export async function approveRadiologyDiagnostic(
       continue;
     }
     out.approved.push({ id, serviceName: t.serviceName });
+    // Gap item 279: a study approved with no treatment becomes exempt — a
+    // treatment change, so it goes in the item change log too.
+    if (!t.gstTreatment) {
+      const { recordItemRateChange } = await import('../gst/gst-rate-log');
+      await recordItemRateChange({
+        tenantId, itemType: 'service', itemId: id, itemName: t.serviceName, changedBy: userId,
+        before: { rate: Number(t.gstRatePercent ?? 0), code: t.sacCode, treatment: null },
+        after: { rate: Number(t.gstRatePercent ?? 0), code: t.sacCode, treatment: 'exempt' },
+        reason: 'Approved as a diagnostic scan',
+      });
+    }
     await writeAudit({
       tenantId,
       userId,
@@ -2371,8 +2473,14 @@ export async function finalizeBill(tenantId: string, userId: string, billId: str
   for (const it of bill.billItems) {
     const code = newCodes.get(it.id);
     const split = resplitLine(it as any, interState);
-    if (split || code) {
-      await prisma.billItem.update({ where: { id: it.id }, data: { ...(split ?? {}), ...(code ? { hsnSacCode: code } : {}) } });
+    // #312: equal halves on a document going out for the first time. A reopened
+    // invoice keeps the figures it was already issued with.
+    const halves = issuedBefore ? null : equalHalvesFor({ ...(it as any), ...(split ?? {}) });
+    if (split || halves || code) {
+      await prisma.billItem.update({
+        where: { id: it.id },
+        data: { ...(split ?? {}), ...(halves ?? {}), ...(code ? { hsnSacCode: code } : {}) },
+      });
     }
   }
 
@@ -3443,6 +3551,8 @@ async function getOtCharges(
     const surgeon = sUser ? `Dr. ${fullName(sUser)}` : null;
     for (const line of quote.lines) {
       const billed = billedIndex.get(`${line.referenceType}:${r.id}`);
+      // A surgery that has not happened costs nothing yet.
+      if (!billed && r.status !== 'completed') continue;
       rows.push({
         source: 'ot' as const,
         referenceType: line.referenceType,
@@ -3459,6 +3569,9 @@ async function getOtCharges(
         alreadyBilled: !!billed,
         billItemId: billed?.billItemId,
         billId: billed?.billId,
+        // Never swept up by Generate Bill or a discharge (see billOtRequest).
+        pullable: false,
+        notPullableReason: billed ? 'Billed as surgery' : 'Add it under Surgery cost',
       });
     }
   });
@@ -4123,6 +4236,8 @@ export interface PendingOrderRow {
   orderedAtISO: string;
   status: string;
   patient: { id: string; firstName: string; lastName: string | null; mrn: string } | null;
+  /** Surgeries only: the stay whose ledger its cost is added on. */
+  admissionId?: string | null;
 }
 
 /**
@@ -4178,11 +4293,11 @@ export async function getPendingOrders(
       : Promise.resolve([]),
     want('ot')
       ? prisma.otRequest.findMany({
-          where: {
-            tenantId,
-            status: { notIn: ['cancelled'] as any },
+          where: { tenantId, status: 'completed' },
+          include: {
+            patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
+            visit: { select: { admission: { select: { id: true, status: true } } } },
           },
-          include: { patient: { select: { id: true, firstName: true, lastName: true, mrn: true } } },
           orderBy: { createdAt: 'desc' },
           take: limit,
         })
@@ -4261,15 +4376,18 @@ export async function getPendingOrders(
   for (const req of otReqs) {
     if (billedKeys.has(`ot_request:${req.id}`)) continue;
     const otQuote = otQuotes.get(req.id);
-    if (!otQuote) continue;
+    const stay = req.visit?.admission;
+    // With no price yet, only a patient still here is worth chasing.
+    if (!otQuote && !(stay && isActiveAdmission(stay.status))) continue;
     const p = req.patient;
     rows.push({
       key: `ot:${req.id}`,
       source: 'ot',
       referenceType: 'ot_request',
       referenceId: req.id,
-      description: `Surgery — ${req.procedureName}${otQuote.noCharge ? ' — ₹0 — no charge' : ''}`,
-      amount: otQuote.amount,
+      description: `Surgery — ${req.procedureName}${!otQuote ? ' — choose the price' : otQuote.noCharge ? ' — ₹0 — no charge' : ''}`,
+      amount: otQuote?.amount ?? 0,
+      admissionId: stay?.id ?? null,
       taxRate: taxRates.ot ?? CHARGE_TAX_RATES.ot,
       orderedAt: formatDateTimeIST(req.createdAt),
       orderedAtISO: new Date(req.createdAt).toISOString(),
@@ -4308,11 +4426,9 @@ export async function billOtRequest(
   tenantId: string,
   otRequestId: string,
   userId: string,
-  opts: { collectPayment?: boolean; paymentMethod?: string } = {},
+  opts: { collectPayment?: boolean; paymentMethod?: string; serviceTariffId?: string } = {},
 ) {
-  const req = await prisma.otRequest.findFirst({
-    where: { id: otRequestId, tenantId },
-    include: {
+  const include = {
       surgeon: { include: { user: { select: { firstName: true, lastName: true } } } },
       doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
       // The surgery's own classification. Section 4.6 turns on it: therapeutic
@@ -4323,21 +4439,16 @@ export async function billOtRequest(
       serviceTariff: {
         select: { id: true, sacCode: true, gstTreatment: true, gstRatePercent: true, isCosmetic: true, gstApproved: true },
       },
-    },
-  });
+  } as const;
+  let req = await prisma.otRequest.findFirst({ where: { id: otRequestId, tenantId }, include });
   if (!req) throw AppError.notFound('OT request not found');
+  if (req.status === 'cancelled') throw AppError.badRequest('This surgery was cancelled, so it cannot be billed.');
   // Gap 352: the same resolver Complete uses — the amount typed on the case,
   // else the tariff's component charges (theatre/surgeon/anaesthesia/assistant),
   // else its single price. ₹0 is a real "no charge" price and still posts a line.
   const { resolveOtCharge, otChargeLineDescription, OT_CHARGE_REFERENCE_TYPES } = await import(
     '../compliance/ot-rules'
   );
-  const quote = await resolveOtCharge(tenantId, req);
-  if (!quote) {
-    throw AppError.badRequest('Set a billing amount on the surgery before billing it');
-  }
-  const amount = quote.amount;
-
   // Idempotency: reuse the bill if this surgery was already billed.
   const existingItem = await prisma.billItem.findFirst({
     where: {
@@ -4347,6 +4458,31 @@ export async function billOtRequest(
     },
     select: { billId: true },
   });
+
+  // A price picked from the list replaces any amount typed on the surgery.
+  if (opts.serviceTariffId && !existingItem) {
+    const picked = await prisma.serviceTariff.findFirst({
+      where: { id: opts.serviceTariffId, tenantId, isActive: true, category: { in: ['surgery', 'procedure'] } },
+      select: { id: true },
+    });
+    if (!picked) throw AppError.badRequest('Choose a surgery price from the hospital price list');
+    req = await prisma.otRequest.update({
+      where: { id: otRequestId },
+      data: { serviceTariffId: picked.id, billingAmount: null },
+      include,
+    });
+  }
+  const quote = await resolveOtCharge(tenantId, req);
+  if (!quote) throw AppError.badRequest('Choose the surgery price from the hospital price list first');
+  const amount = quote.amount;
+  // A price matched by name is linked too, so the bill lines carry its GST.
+  if (!existingItem && quote.serviceTariffId && quote.serviceTariffId !== req.serviceTariffId) {
+    req = await prisma.otRequest.update({
+      where: { id: otRequestId },
+      data: { serviceTariffId: quote.serviceTariffId },
+      include,
+    });
+  }
 
   // If the patient is currently admitted, the surgery belongs on the admission's
   // running IP bill (one consolidated bill, settled at discharge) — NOT a
@@ -4380,15 +4516,28 @@ export async function billOtRequest(
     // IP: add onto the running (draft) IP bill and leave it running — payment is
     // taken with the consolidated bill at discharge, so no finalize / no charge here.
     const ipBill = await getOrCreateRunningIpBill(tenantId, activeAdmission.id, userId);
-    await pullChargesToBill(tenantId, ipBill.id, otCharges);
     billId = ipBill.id;
+    if (ipBill.status === 'draft') {
+      await pullChargesToBill(tenantId, billId, otCharges, { fromOt: true });
+    } else {
+      // The stay's bill was already generated: open it for this line only.
+      await assertChargesCanBeIssued(tenantId, otCharges);
+      await prisma.bill.update({ where: { id: billId }, data: { status: 'draft' } });
+      try {
+        await pullChargesToBill(tenantId, billId, otCharges, { fromOt: true });
+      } finally {
+        await prisma.bill.update({ where: { id: billId }, data: { status: ipBill.status } });
+        await recalculateBillTotals(billId);
+      }
+    }
+    await refreshInsuranceSplit(tenantId, userId, activeAdmission.id, billId);
   } else {
     // OP: a dedicated, finalized surgery invoice (optionally collect payment below).
     // #264: checked before the bill exists, so a refusal leaves the surgery
     // unbilled and the desk can post it again once the code is set.
     await assertChargesCanBeIssued(tenantId, otCharges);
     const bill = await createBill(tenantId, userId, { patientId: req.patientId, visitId: req.visitId ?? undefined });
-    await pullChargesToBill(tenantId, bill.id, otCharges);
+    await pullChargesToBill(tenantId, bill.id, otCharges, { fromOt: true });
     await finalizeBill(tenantId, userId, bill.id);
     billId = bill.id;
   }
@@ -4417,6 +4566,16 @@ export async function billOtRequest(
         : 'pending';
   await prisma.otRequest.update({ where: { id: otRequestId }, data: { billingStatus } });
 
+  if (!existingItem) {
+    await writeAudit({
+      tenantId,
+      userId,
+      action: 'update',
+      entityType: 'ot_request',
+      entityId: otRequestId,
+      description: `Surgery cost ₹${amount.toLocaleString('en-IN')} for "${req.procedureName}" added to bill ${finalBill?.billNumber ?? ''} (${quote.label})`,
+    });
+  }
   logger.info({ tenantId, otRequestId, billId, paid }, 'OT surgery pushed to bill');
   return {
     billId,
@@ -5011,7 +5170,7 @@ export async function pullChargesToBill(
     bedType?: string | null;
     wardType?: string | null;
   }>,
-  opts: { fromDiagnostics?: boolean } = {},
+  opts: { fromDiagnostics?: boolean; fromOt?: boolean } = {},
 ) {
   const bill = await prisma.bill.findFirst({ where: { id: billId, tenantId } });
   if (!bill) throw AppError.notFound('Bill not found');
@@ -5074,6 +5233,11 @@ export async function pullChargesToBill(
   await prisma.$transaction(async (tx) => {
     for (const c of charges) {
       if (!opts.fromDiagnostics && isDiagnosticRef(c.referenceType)) {
+        skipped.push(c.description);
+        continue;
+      }
+      // A surgery's cost goes on only when the front desk or admin adds it.
+      if (!opts.fromOt && c.referenceType.startsWith('ot_request')) {
         skipped.push(c.description);
         continue;
       }
@@ -5484,7 +5648,9 @@ export async function transferAdmissionToTpa(tenantId: string, userId: string, a
   // cover (copay / deductible / over-limit) on the claimed portion.
   const items = await prisma.billItem.findMany({ where: { billId: bill.id }, select: { totalAmount: true, isReimbursable: true } });
   const reimbursable = r2(items.filter((it) => it.isReimbursable !== false).reduce((s, it) => s + Number(it.totalAmount), 0));
-  const claimAmountToTpa = reimbursable > 0 ? reimbursable : claimAmount;
+  // Never more than the bill came to: a header concession is not on the lines
+  // (ADMIN-287 — a claim cannot be higher than the bill).
+  const claimAmountToTpa = reimbursable > 0 ? Math.min(reimbursable, claimAmount) : claimAmount;
 
   const claim = await insurance.createClaim(tenantId, userId, {
     policyId: policy.id,
@@ -5794,7 +5960,7 @@ export async function getOrCreateRunningIpBill(tenantId: string, admissionId: st
 const IP_CHARGE_CATEGORIES = new Set(['consultation', 'surgery', 'room', 'lab', 'radiology', 'pharmacy', 'procedure', 'consumable', 'other']);
 
 // Billing / hospital-admin roles that get full access to any IP ledger.
-const IP_LEDGER_FULL_ROLES = new Set(['super_admin', 'admin', 'billing_admin', 'front_desk', 'cashier']);
+const IP_LEDGER_FULL_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'billing_admin', 'front_desk', 'cashier']);
 // Nurse roles get READ-only access to any IP ledger + activity log (they need
 // the running clinical/financial picture for the patients they care for).
 const IP_LEDGER_NURSE_ROLES = new Set(['nurse', 'nurse_admin']);
@@ -5866,6 +6032,56 @@ async function assertStayOpenForCharges(tenantId: string, admissionId: string) {
   }
 }
 
+/** Keep the insurer / patient split right after a charge is added to a stay's bill. */
+async function refreshInsuranceSplit(tenantId: string, userId: string, admissionId: string, billId: string) {
+  // A running IP bill may already be pending because the counter generated an
+  // interim bill or sent it to the TPA. Posting a bedside/manual charge is still
+  // valid for the active stay, but recalculation rebuilds balanceDue from the
+  // payment ledger. Restore the insurance split immediately so the new line
+  // cannot make the screen demand the full bill from the patient.
+  try {
+    const claim = await prisma.insuranceClaim.findFirst({
+      where: { tenantId, billId: billId, status: { notIn: ['cancelled', 'rejected'] } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        status: true,
+        approvedAmount: true,
+        coveredAmount: true,
+      },
+    });
+    const insurance = await import('../insurance/insurance.service');
+    if (claim && claim.status !== 'submitted' && claim.status !== 'resubmitted') {
+      const freshBill = await prisma.bill.findFirst({
+        where: { id: billId, tenantId },
+        select: { totalAmount: true },
+      });
+      const committedCover = Math.min(
+        Number(freshBill?.totalAmount ?? 0),
+        Number(claim.approvedAmount ?? claim.coveredAmount ?? 0),
+      );
+      await insurance.applyBillSplit(
+        tenantId,
+        billId,
+        committedCover,
+        Math.max(0, Number(freshBill?.totalAmount ?? 0) - committedCover),
+      );
+    } else {
+      // Submitted/resubmitted claims are still editable, so the normal TPA link
+      // expands the claim itself. With no claim it creates one only when this is
+      // actually an insurance/corporate admission; cash stays are a no-op.
+      await ensureAdmissionTpaLink(tenantId, userId, admissionId);
+    }
+  } catch (err) {
+    // The charge is already on the clinical ledger. Returning an error here
+    // invites a retry and a duplicate charge; surface the sync issue in logs and
+    // let the insurance desk use its explicit split/adjustment action.
+    logger.warn(
+      { err, tenantId, admissionId, billId },
+      'IP charge posted but the TPA split could not be refreshed',
+    );
+  }
+}
+
 /**
  * A clinician (doctor / nurse) posts a charge onto the admission's running IP
  * ledger — a doctor visit / professional fee, a nursing procedure, a consumable,
@@ -5892,6 +6108,9 @@ export async function addIpCharge(
   const tariff = data.serviceTariffId
     ? await prisma.serviceTariff.findFirst({ where: { id: data.serviceTariffId, tenantId } })
     : null;
+  if (tariff?.category === 'surgery' && !canBillOt(roles)) {
+    throw AppError.forbidden('Only the front desk or hospital admin can add a surgery cost');
+  }
 
   // A nurse or doctor posting a charge at the bedside is not the person who
   // should be deciding its GST rate. The tariff decides where there is one;
@@ -5945,52 +6164,7 @@ export async function addIpCharge(
   });
   await recalculateBillTotals(bill.id);
 
-  // A running IP bill may already be pending because the counter generated an
-  // interim bill or sent it to the TPA. Posting a bedside/manual charge is still
-  // valid for the active stay, but recalculation rebuilds balanceDue from the
-  // payment ledger. Restore the insurance split immediately so the new line
-  // cannot make the screen demand the full bill from the patient.
-  try {
-    const claim = await prisma.insuranceClaim.findFirst({
-      where: { tenantId, billId: bill.id, status: { notIn: ['cancelled', 'rejected'] } },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        status: true,
-        approvedAmount: true,
-        coveredAmount: true,
-      },
-    });
-    const insurance = await import('../insurance/insurance.service');
-    if (claim && claim.status !== 'submitted' && claim.status !== 'resubmitted') {
-      const freshBill = await prisma.bill.findFirst({
-        where: { id: bill.id, tenantId },
-        select: { totalAmount: true },
-      });
-      const committedCover = Math.min(
-        Number(freshBill?.totalAmount ?? 0),
-        Number(claim.approvedAmount ?? claim.coveredAmount ?? 0),
-      );
-      await insurance.applyBillSplit(
-        tenantId,
-        bill.id,
-        committedCover,
-        Math.max(0, Number(freshBill?.totalAmount ?? 0) - committedCover),
-      );
-    } else {
-      // Submitted/resubmitted claims are still editable, so the normal TPA link
-      // expands the claim itself. With no claim it creates one only when this is
-      // actually an insurance/corporate admission; cash stays are a no-op.
-      await ensureAdmissionTpaLink(tenantId, userId, admissionId);
-    }
-  } catch (err) {
-    // The charge is already on the clinical ledger. Returning an error here
-    // invites a retry and a duplicate charge; surface the sync issue in logs and
-    // let the insurance desk use its explicit split/adjustment action.
-    logger.warn(
-      { err, tenantId, admissionId, billId: bill.id, itemId: item.id },
-      'IP charge posted but the TPA split could not be refreshed',
-    );
-  }
+  await refreshInsuranceSplit(tenantId, userId, admissionId, bill.id);
   logger.info({ tenantId, admissionId, billId: bill.id, category, totalAmount }, 'IP clinical charge added to ledger');
   return { billId: bill.id, item };
 }
@@ -6172,6 +6346,24 @@ async function advanceReceiptsWithHeadroom(
   return receipts.map((r) => ({ id: r.id, remaining: r2(Math.max(0, Number(r.amount ?? 0) - (used.get(r.id) ?? 0))) }));
 }
 
+/**
+ * A stay's deposit receipts with what is still undrawn on each, for a payment
+ * made out of the deposit somewhere other than the IP bill — a pharmacy sale
+ * paid from the advance (gap item 283).
+ */
+export function stayDepositReceiptsWithHeadroom(db: any, tenantId: string, patientId: string, admissionId: string) {
+  return advanceReceiptsWithHeadroom(db, tenantId, {
+    patientId,
+    transactionId: `${DEPOSIT_RECEIPT_TXN_PREFIX}${admissionId}`,
+  });
+}
+
+/** The stay a deposit receipt belongs to, read from its marker; null for any other payment. */
+export function depositReceiptAdmissionId(transactionId: string | null | undefined): string | null {
+  const t = String(transactionId ?? '');
+  return t.startsWith(DEPOSIT_RECEIPT_TXN_PREFIX) ? t.slice(DEPOSIT_RECEIPT_TXN_PREFIX.length) || null : null;
+}
+
 /** Split an amount across receipts FIFO. Any remainder (legacy data) is unlinked. */
 export function allocateAdvanceDrawdown(
   receipts: Array<{ id: string; remaining: number }>,
@@ -6206,6 +6398,13 @@ export async function recordAdmissionDepositReceipt(
     amount: number;
     paymentMethod?: string;
     notes?: string;
+    /**
+     * Money the patient was owed that is kept as advance instead of paid out —
+     * a drug return credited to the stay (gap item 283). It gets a receipt and
+     * a voucher like any advance, but it is not new money, so it is recorded
+     * with the 'advance' method that keeps it out of the day's collection.
+     */
+    creditedNotCollected?: boolean;
   },
 ): Promise<{ paymentId: string; receiptNumber: string; voucherNumber: string | null } | null> {
   const amount = r2(Math.max(0, data.amount));
@@ -6233,7 +6432,7 @@ export async function recordAdmissionDepositReceipt(
       billId: bucket.id,
       patientId: data.patientId,
       amount,
-      paymentMethod: mapPaymentMethod(data.paymentMethod ?? 'cash') as any,
+      paymentMethod: (data.creditedNotCollected ? 'advance' : mapPaymentMethod(data.paymentMethod ?? 'cash')) as any,
       paymentSource: 'frontdesk',
       paymentType: 'advance',
       // The marker that keeps this out of every existing sum.
@@ -6455,6 +6654,30 @@ export async function getAdmissionOutstanding(tenantId: string, admissionId: str
   };
 }
 
+/** Completed surgeries of a stay whose cost is not on a bill yet, with the price found for each. */
+export async function getSurgeriesToBill(tenantId: string, visitId: string | null) {
+  if (!visitId) return [];
+  const done =
+    (await prisma.otRequest.findMany({
+      where: { tenantId, visitId, status: 'completed' },
+      select: { id: true, procedureName: true, actualEndTime: true, billingAmount: true, serviceTariffId: true },
+      orderBy: { actualEndTime: 'asc' },
+    })) ?? [];
+  if (!done.length) return [];
+  const { getPostedOtCharges, resolveOtCharge } = await import('../compliance/ot-rules');
+  const posted = await getPostedOtCharges(tenantId, done.map((r) => r.id));
+  return Promise.all(
+    done
+      .filter((r) => !posted.has(r.id))
+      .map(async (r) => ({
+        id: r.id,
+        procedureName: r.procedureName,
+        completedAt: r.actualEndTime,
+        price: await resolveOtCharge(tenantId, r),
+      })),
+  );
+}
+
 export async function getAdmissionLedger(tenantId: string, admissionId: string, actor: { userId: string; roles: string[] }) {
   await assertIpLedgerAccess(tenantId, admissionId, actor, { write: false });
   const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -6576,6 +6799,8 @@ export async function getAdmissionLedger(tenantId: string, admissionId: string, 
     }));
   } catch { /* patient missing → no pending */ }
 
+  const surgeriesToBill = await getSurgeriesToBill(tenantId, admission.visitId);
+
   const lines = [...posted, ...pending].sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 
   const byCat = new Map<string, { posted: number; pending: number }>();
@@ -6641,6 +6866,8 @@ export async function getAdmissionLedger(tenantId: string, admissionId: string, 
     patientId: admission.patientId,
     billingCategory: (admission.billingCategory ?? 'cash').toLowerCase(),
     lines,
+    surgeriesToBill,
+    canAddSurgeryCost: canBillOt(actor.roles),
     categoryTotals,
     bills: bills.map((b) => ({ id: b.id, billNumber: b.billNumber, status: b.status, totalAmount: Number(b.totalAmount), amountPaid: Number(b.amountPaid), balanceDue: Number(b.balanceDue) })),
     totals: {

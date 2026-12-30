@@ -382,4 +382,37 @@ describe('Compliance Service - scheduleOT notifications', () => {
     expect(sent.length).toBeGreaterThan(0);
     for (const s of sent) expect(s.referenceType).toBe('ot_reschedule');
   });
+
+  describe('when a doctor does the scheduling', () => {
+    const move = { otId: 'ot-room-1', scheduledDate: '2026-09-01', scheduledTime: '14:00' };
+
+    beforeEach(() => {
+      vi.mocked(prisma.otRequest.findFirst).mockResolvedValue({
+        ...REQ, doctorId: 'doc-1', surgeonId: 'surgeon-1',
+      } as any);
+      vi.mocked(prisma.otRequest.update).mockResolvedValue(
+        scheduled({ scheduledStartTime: '14:00' }) as any,
+      );
+    });
+
+    it('confirms their own moved case at once and only informs the other doctor', async () => {
+      vi.mocked(prisma.doctorProfile.findFirst).mockResolvedValue({ id: 'doc-1' } as any);
+
+      await scheduleOT(TENANT_ID, 'ot-1', 'doc-user-1', move as any);
+
+      const sent = notificationsSent();
+      expect(sent.map((s) => s.userId)).toEqual(['surgeon-user-1']);
+      expect(sent[0].referenceType).toBe('ot_scheduled');
+    });
+
+    it("needs a reason and the colleague's confirmation for a colleague's case", async () => {
+      vi.mocked(prisma.doctorProfile.findFirst).mockResolvedValue({ id: 'doc-other' } as any);
+
+      await expect(scheduleOT(TENANT_ID, 'ot-1', 'other-user', move as any)).rejects.toThrow(/reason is required/);
+
+      await scheduleOT(TENANT_ID, 'ot-1', 'other-user', { ...move, rescheduleReason: 'Theatre busy' } as any);
+      for (const s of notificationsSent()) expect(s.referenceType).toBe('ot_reschedule');
+      expect(notificationsSent()).toHaveLength(2);
+    });
+  });
 });

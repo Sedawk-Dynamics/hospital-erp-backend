@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate';
-import { requirePermission } from '../../middleware/authorize';
+import { requirePermission, requireRoles } from '../../middleware/authorize';
 import { validate } from '../../middleware/validate';
 import {
   createTicketSchema,
@@ -21,7 +21,9 @@ import {
   complianceDocIdParamSchema,
   updateComplianceDocSchema,
   approveComplianceDocSchema,
+  bookEmergencyOtSchema,
   createOtRequestSchema,
+  emergencyRoomsSchema,
   getOtRequestsQuerySchema,
   otRequestIdParamSchema,
   approveOtRequestSchema,
@@ -33,6 +35,13 @@ import {
   updateOtSchema,
   updateOtSettingsSchema,
   otIdParamSchema,
+  otCalendarSchema,
+  recordOtConsentSchema,
+  saveAnaesthesiaDraftSchema,
+  submitAnaesthesiaCheckSchema,
+  otRoomHoursSchema,
+  createOtBlockSchema,
+  removeOtBlockSchema,
   reportIncidentSchema,
   getIncidentsQuerySchema,
   incidentIdParamSchema,
@@ -80,14 +89,34 @@ complianceRoutes.post('/ot-requests', authenticate, requirePermission('ot_reques
 complianceRoutes.get('/ot-requests', authenticate, requirePermission('ot_requests', 'read'), validate(getOtRequestsQuerySchema), controller.getOTRequests);
 complianceRoutes.get('/ot-requests/:id', authenticate, requirePermission('ot_requests', 'read'), validate(otRequestIdParamSchema), controller.getOTRequestById);
 complianceRoutes.patch('/ot-requests/:id', authenticate, requirePermission('ot_requests', 'update'), validate(updateOtRequestSchema), controller.updateOTRequest);
-// Approving and scheduling a theatre stay with the OT / hospital admin.
+// What still stops this surgery from starting. The PATCH above enforces it.
+complianceRoutes.get('/ot-requests/:id/start-check', authenticate, requirePermission('ot_requests', 'update'), validate(otRequestIdParamSchema), controller.getOtStartCheck);
+// Emergency OT: a doctor takes a room that is free now.
+complianceRoutes.get('/ot-emergency/rooms', authenticate, requirePermission('ot_requests', 'create'), validate(emergencyRoomsSchema), controller.getEmergencyOtRooms);
+complianceRoutes.post('/ot-emergency', authenticate, requirePermission('ot_requests', 'create'), validate(bookEmergencyOtSchema), controller.bookEmergencyOtRoom);
+// Approving and scheduling a theatre: the OT desk (hospital admin) and doctors.
 complianceRoutes.patch('/ot-requests/:id/approve', authenticate, requirePermission('ot_requests', 'approve'), validate(approveOtRequestSchema), controller.approveOTRequest);
 complianceRoutes.patch('/ot-requests/:id/schedule', authenticate, requirePermission('ot_requests', 'approve'), validate(scheduleOtSchema), controller.scheduleOT);
 // The doctor's side of the reschedule loop — accept the proposed slot, ask for
-// another time, or cancel. Gated on `update` (which doctors hold) rather than
-// `approve` (which they do not); the service checks the caller actually owns
-// the request.
+// another time, or cancel. Gated on `update`; the service checks the caller
+// actually owns the request.
 complianceRoutes.patch('/ot-requests/:id/respond', authenticate, requirePermission('ot_requests', 'update'), validate(otScheduleResponseSchema), controller.respondToOtSchedule);
+
+// Patients sign in the patient portal. These are for the hospital admin, who
+// helps patients without portal access. Everyone else, doctors included, sees
+// only whether it was agreed or refused, on the OT list.
+const consentDesk = requireRoles('admin', 'hospital_manager', 'super_admin');
+complianceRoutes.get('/ot-requests/:id/consent', authenticate, consentDesk, requirePermission('ot_requests', 'update'), validate(otRequestIdParamSchema), controller.getOtConsent);
+complianceRoutes.post('/ot-requests/:id/consent', authenticate, consentDesk, requirePermission('ot_requests', 'update'), validate(recordOtConsentSchema), controller.recordOtConsent);
+
+// The anaesthetist's check. The service lets in only the anaesthetist named on
+// the case (and, for the report, its surgeon), so a hospital admin gets a 403
+// here like everyone else.
+complianceRoutes.get('/ot-anaesthesia/cases', authenticate, requirePermission('ot_requests', 'read'), controller.listAnaesthesiaCases);
+complianceRoutes.get('/ot-requests/:id/anaesthesia-check', authenticate, requirePermission('ot_requests', 'read'), validate(otRequestIdParamSchema), controller.getAnaesthesiaCheck);
+complianceRoutes.get('/ot-requests/:id/anaesthesia-report', authenticate, requirePermission('ot_requests', 'read'), validate(otRequestIdParamSchema), controller.getAnaesthesiaReport);
+complianceRoutes.put('/ot-requests/:id/anaesthesia-check/draft', authenticate, requirePermission('ot_requests', 'update'), validate(saveAnaesthesiaDraftSchema), controller.saveAnaesthesiaDraft);
+complianceRoutes.post('/ot-requests/:id/anaesthesia-check', authenticate, requirePermission('ot_requests', 'update'), validate(submitAnaesthesiaCheckSchema), controller.submitAnaesthesiaCheck);
 
 // --- OT scheduling preferences (per tenant) ---
 complianceRoutes.get('/ot-settings', authenticate, controller.getOtSchedulingSettings);
@@ -98,6 +127,12 @@ complianceRoutes.get('/operating-theaters', authenticate, controller.listOperati
 complianceRoutes.post('/operating-theaters', authenticate, validate(createOtSchema), controller.createOperatingTheater);
 complianceRoutes.put('/operating-theaters/:id', authenticate, validate(updateOtSchema), controller.updateOperatingTheater);
 complianceRoutes.delete('/operating-theaters/:id', authenticate, validate(otIdParamSchema), controller.deleteOperatingTheater);
+// Room calendar: anyone who can see OT bookings reads it; the service lets only
+// the hospital admin change the hours or block time.
+complianceRoutes.get('/operating-theaters/:id/calendar', authenticate, requirePermission('ot_requests', 'read'), validate(otCalendarSchema), controller.getOtRoomCalendar);
+complianceRoutes.put('/operating-theaters/:id/hours', authenticate, validate(otRoomHoursSchema), controller.setOtRoomHours);
+complianceRoutes.post('/operating-theaters/:id/blocks', authenticate, validate(createOtBlockSchema), controller.createOtRoomBlock);
+complianceRoutes.delete('/operating-theaters/:id/blocks/:blockId', authenticate, validate(removeOtBlockSchema), controller.removeOtRoomBlock);
 
 // --- Incidents ---
 complianceRoutes.post('/incidents', authenticate, validate(reportIncidentSchema), controller.reportIncident);

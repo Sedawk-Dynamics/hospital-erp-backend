@@ -1,4 +1,4 @@
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import { Response } from "express";

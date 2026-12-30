@@ -1,9 +1,9 @@
-import { AuthenticatedRequest } from "@/shared/types";
+import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import { Response } from "express";
 import { consentDetailsType, ConsentRequestStatusType, ConsentRequestType, HealthInformationNotifyType, HealthInformationRequestType, HiuOnNotifyType } from "./validation";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { responseEncoding } from "node_modules/axios/index.cjs";
 
 export const requestConsent=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
@@ -21,6 +21,15 @@ export const consentRequestStatus=async(req:AuthenticatedRequest,res:Response,ne
     try {
         const result=await service.consentRequestStatus(req.body as ConsentRequestStatusType );
         sendResponse({res,statusCode:202,message:"Consent Status Fetched successfully",data:result});
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const patientConsentStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const result=await service.patientConsentStatus(req.params.patientId as string);
+        sendResponse({res,statusCode:200,message:"Consent status fetched successfully",data:result});
     } catch (error) {
         next(error)
     }
@@ -65,8 +74,29 @@ export const notifyHealthInformation=async(req:AuthenticatedRequest,res:Response
 export const healthInformationRequestStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
         const transactionId=req.params.transactionId as string;
-       const result=await service.healthInformationRequestStatus(transactionId);
+        const result=await service.healthInformationRequestStatus(transactionId);
         sendResponse({res,statusCode:200,message:"Health information request status fetched successfully",data:result}) 
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const fetchDataRequestStatus=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const patientId=req.params.patientId as string;
+        const result=await service.fetchDataRequestStatus(patientId);
+        sendResponse({res,statusCode:200,message:"Health information data request status fetched sucsessfully",data:result});
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const fetchRecievedRecords=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const transactionId=req.params.transactionId as string;
+        const patientId=req.query.patientId as string;
+        const result=await service.fetchRecievedRecords(transactionId,patientId);
+        sendResponse({res,statusCode:200,message:"Pushed Health Records fetched successfully",data:result})
     } catch (error) {
         next(error)
     }

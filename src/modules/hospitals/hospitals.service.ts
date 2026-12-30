@@ -7,6 +7,15 @@ import { AppError } from '../../shared/appError';
 import { REDIS_PREFIXES } from '../../shared/constants';
 import { tenantsService } from '../tenants/tenants.service';
 import type { CreateHospitalInput, UpdateHospitalInput } from './hospitals.validation';
+import {
+  assertCanAddHospital,
+  countOwnedHospitals,
+  getCallerAllowance,
+  publicAllowance,
+  type CallerAllowance,
+} from './hospital-allowance';
+import { writeNotificationOnce } from '../communication/notification-writer';
+import { linkedStaffAccounts, ownerAccountIds } from '../../shared/linked-accounts';
 
 interface TokenPayload {
   userId: string;
@@ -52,7 +61,67 @@ const DEFAULT_FEATURE_TOGGLES = [
   { featureKey: 'insurance', isEnabled: false, config: {} },
   { featureKey: 'hr', isEnabled: false, config: {} },
   { featureKey: 'compliance', isEnabled: false, config: {} },
+  // Same starting set as a hospital made by demo approval; the owner's plan
+  // features are applied over these right after.
+  { featureKey: 'ip_management', isEnabled: true, config: {} },
+  { featureKey: 'reports', isEnabled: true, config: {} },
 ];
+
+/**
+ * After a hospital is added: an audit entry in the new hospital, and, when the
+ * owner added it, a note to every super admin. There is no approval step, so
+ * this is how the platform team hears of it. Best effort: the hospital stands
+ * even if a note fails.
+ */
+async function recordHospitalAdded(
+  tenant: { id: string; name: string; slug: string; hospitalCode: string | null; city: string | null; state: string | null },
+  userId: string,
+  caller: CallerAllowance,
+) {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        tenantId: tenant.id,
+        userId,
+        action: 'create',
+        entityType: 'Hospital',
+        entityId: tenant.id,
+        newValues: {
+          name: tenant.name, slug: tenant.slug, hospitalCode: tenant.hospitalCode,
+          city: tenant.city, state: tenant.state, hospitalNumber: caller.current + 1, planLimit: caller.max,
+        },
+        description: caller.superAdmin
+          ? `Hospital "${tenant.name}" created by a super admin`
+          : `Hospital "${tenant.name}" added by its owner ${caller.email}`,
+      },
+    });
+  } catch (err) {
+    logger.warn({ err, tenantId: tenant.id }, 'Failed to write the hospital-added audit entry');
+  }
+
+  if (caller.superAdmin) return;
+
+  try {
+    const superAdmins = await prisma.user.findMany({
+      where: { isActive: true, userRoles: { some: { role: { name: 'super_admin' } } } },
+      select: { id: true, tenantId: true },
+    });
+    const code = tenant.hospitalCode ? ` (code ${tenant.hospitalCode})` : '';
+    for (const admin of superAdmins) {
+      await writeNotificationOnce({
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        title: 'New hospital added',
+        message: `${caller.email} added "${tenant.name}"${code}. It is live; no approval was needed.`,
+        notificationType: 'system',
+        referenceType: 'tenant',
+        referenceId: tenant.id,
+      });
+    }
+  } catch (err) {
+    logger.warn({ err, tenantId: tenant.id }, 'Failed to notify super admins of a new hospital');
+  }
+}
 
 function generateSlug(name: string): string {
   return name
@@ -66,66 +135,40 @@ function generateSlug(name: string): string {
 
 export const hospitalsService = {
   async createHospital(userId: string, data: CreateHospitalInput) {
-    // ── Hospital limit enforcement ──
-    // Resolve all user IDs sharing the same email (platform + hospital users)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
+    // An owner adds hospitals on their own, up to their plan's limit, with no
+    // approval step (gap #002). The platform team sets up only the first one.
+    const allowance = await getCallerAllowance(userId);
+    assertCanAddHospital(allowance);
+    const caller = allowance!;
 
-    const allUserIds = callerUser
-      ? (await prisma.user.findMany({
-          where: { email: callerUser.email },
-          select: { id: true },
-        })).map((u) => u.id)
-      : [userId];
+    const baseSlug = data.slug || generateSlug(data.name);
 
-    // Super admins bypass the limit check
-    const isSuperAdmin = await prisma.userRole.findFirst({
-      where: { userId: { in: allUserIds }, role: { name: 'super_admin' } },
-    });
-
-    if (!isSuperAdmin) {
-      const currentCount = await prisma.tenantOwner.count({
-        where: { userId: { in: allUserIds }, tenant: { slug: { not: '__platform__' } } },
-      });
-
-      // Find user's active subscription plan (subscriptions are user-owned)
-      const activeSub = await prisma.userSubscription.findFirst({
-        where: {
-          userId: { in: allUserIds },
-          status: 'active',
-        },
-        include: { plan: { select: { maxHospitals: true } } },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      const maxHospitals = activeSub?.plan?.maxHospitals ?? null;
-
-      if (maxHospitals !== null && currentCount >= maxHospitals) {
-        throw AppError.forbidden(
-          `Hospital limit reached. Your plan allows up to ${maxHospitals} hospital${maxHospitals === 1 ? '' : 's'}. Please upgrade your plan.`,
-        );
-      }
-    }
-
-    const slug = data.slug || generateSlug(data.name);
-
-    if (!slug || slug.length < 2) {
+    if (!baseSlug || baseSlug.length < 2) {
       throw AppError.badRequest('Could not generate a valid slug from the hospital name');
-    }
-
-    // Check slug uniqueness
-    const existing = await prisma.tenant.findUnique({
-      where: { slug },
-    });
-
-    if (existing) {
-      throw AppError.conflict('A hospital with this slug already exists');
     }
 
     // Create tenant + owner + feature toggles in a transaction
     const tenant = await prisma.$transaction(async (tx) => {
+      // One add at a time per owner: two clicks or two tabs queue here, so
+      // they cannot both pass the count below and go over the plan's limit.
+      const lockKey = `hospital-create:${caller.email.toLowerCase()}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+      if (!caller.superAdmin && caller.max !== null) {
+        const owned = await countOwnedHospitals(tx, caller.userIds);
+        if (owned >= caller.max) {
+          assertCanAddHospital({ current: owned, max: caller.max, canCreate: false, reason: 'limit' });
+        }
+      }
+
+      // A name another hospital already uses gets a short suffix; a slug the
+      // caller typed must be free.
+      let slug = baseSlug;
+      if (await tx.tenant.findUnique({ where: { slug } })) {
+        if (data.slug) throw AppError.conflict('A hospital with this slug already exists');
+        slug = `${baseSlug}-${Date.now().toString(36)}`;
+      }
+
       // 1. Create tenant
       // Generate unique 6-char hospital code
       let hospitalCode: string | undefined;
@@ -148,6 +191,9 @@ export const hospitalsService = {
           country: data.country,
           phone: data.phone,
           email: data.email,
+          website: data.website,
+          licenseNumber: data.licenseNumber,
+          hfrId: data.hfrId,
           isActive: true,
           onboardedAt: new Date(),
           featureToggles: {
@@ -199,36 +245,29 @@ export const hospitalsService = {
       logger.error({ err, tenantId: tenant.id, userId }, 'Failed to sync plan features to new hospital');
     }
 
+    await recordHospitalAdded(tenant, userId, caller);
+
     logger.info(
-      { tenantId: tenant.id, slug: tenant.slug, ownerId: userId },
-      'Hospital created by platform admin',
+      { tenantId: tenant.id, slug: tenant.slug, ownerId: userId, bySuperAdmin: caller.superAdmin },
+      caller.superAdmin ? 'Hospital created by super admin' : 'Hospital added by its owner',
     );
 
     return tenant;
   },
 
   async listMyHospitals(userId: string) {
-    // The caller may be logged in as a hospital-scoped user (after switchHospital).
-    // TenantOwner links the *platform* user to hospitals they own.
-    // Look up all user records sharing the same email to find ownership records.
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    if (!callerUser) return [];
-
-    const allUserIds = await prisma.user.findMany({
-      where: { email: callerUser.email },
-      select: { id: true },
-    });
+    // An owner's hospitals come from TenantOwner, claimed only by the owner's
+    // own platform account: an account in some hospital that merely shares the
+    // owner's email is not the owner (any hospital can create one).
+    const ownerIds = await ownerAccountIds(userId);
+    if (ownerIds.length === 0) return this.listLinkedHospitals(userId);
 
     // Find the owner's subscription (user-owned, shared across all hospitals)
     const { getEffectiveSubscription } = await import('../../shared/subscription-utils');
     const ownerSub = await getEffectiveSubscription(userId);
 
     const ownerships = await prisma.tenantOwner.findMany({
-      where: { userId: { in: allUserIds.map((u) => u.id) } },
+      where: { userId: { in: ownerIds } },
       include: {
         tenant: {
           include: {
@@ -258,25 +297,31 @@ export const hospitalsService = {
     return hospitals;
   },
 
+  /**
+   * Staff: the hospitals where this person has a linked account (gap #002):
+   * the same email and the same password, so one sign-in opens them all. Each
+   * card opens that hospital's own account; nothing else is listed.
+   */
+  async listLinkedHospitals(userId: string) {
+    const accounts = await linkedStaffAccounts(userId);
+    const seen = new Set<string>();
+    return accounts
+      .filter((a) => (seen.has(a.tenant.id) ? false : (seen.add(a.tenant.id), true)))
+      .map((a) => ({
+        ...a.tenant,
+        _count: undefined,
+        userSubscription: null,
+        role: a.userRoles[0]?.role.name ?? null,
+      }));
+  },
+
   
   async getMyHospital(userId: string, tenantId: string) {
-    // Resolve all user IDs sharing the same email (handles hospital-scoped JWT)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    const allUserIds = callerUser
-      ? (await prisma.user.findMany({
-          where: { email: callerUser.email },
-          select: { id: true },
-        })).map((u) => u.id)
-      : [userId];
-
-    // Verify ownership via any of the user's identities
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Only the owner's own platform account may claim the hospital.
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
       throw AppError.forbidden('You do not own this hospital');
@@ -315,20 +360,16 @@ export const hospitalsService = {
       throw AppError.notFound('User not found');
     }
 
-    // Find all user IDs with the same email to check ownership across identities
-    const allUserIds = (
-      await prisma.user.findMany({
-        where: { email: callerUser.email },
-        select: { id: true },
-      })
-    ).map((u) => u.id);
-
-    // Verify the caller owns this hospital via TenantOwner
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Verify the caller owns this hospital via TenantOwner, through their own
+    // platform account only (never another account that shares the email).
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
+      // Staff: open their own linked account in that hospital, if they have one.
+      if (ownerIds.length === 0) return this.switchLinkedAccount(userId, tenantId);
       throw AppError.forbidden('You do not own this hospital');
     }
 
@@ -436,24 +477,52 @@ export const hospitalsService = {
     };
   },
 
+  /**
+   * Staff: open this person's own linked account in another hospital (gap
+   * #002). The new session is that account, with its role there and that
+   * hospital only; nothing from the hospital they leave comes along.
+   */
+  async switchLinkedAccount(userId: string, tenantId: string) {
+    const accounts = await linkedStaffAccounts(userId);
+    const target = accounts.find((a) => a.tenantId === tenantId);
+    if (!target) {
+      throw new AppError('You do not have access to this hospital.', 403, 'NO_HOSPITAL_ACCESS');
+    }
+    // A second factor belongs to one account, so it is asked for at sign-in.
+    if (target.is2faEnabled && target.id !== userId) {
+      throw new AppError(
+        'This hospital account uses two-step sign-in. Sign out, then sign in again with its code.',
+        403,
+        'TWO_FACTOR_SIGN_IN',
+      );
+    }
+
+    const { authService } = await import('../auth/auth.service');
+    const result = await authService.buildAuthResult(target);
+    logger.info({ fromUserId: userId, toUserId: target.id, tenantId }, 'Staff switched to their account in another hospital');
+
+    const t = target.tenant;
+    return {
+      ...result,
+      user: { ...result.user, tenant: { ...result.user.tenant, isActive: t.isActive, createdAt: t.createdAt, updatedAt: t.updatedAt } },
+      tenant: {
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        hospitalCode: t.hospitalCode,
+        isActive: t.isActive,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      },
+    };
+  },
+
   async updateMyHospital(userId: string, tenantId: string, data: UpdateHospitalInput) {
-    // Resolve all user IDs sharing the same email (handles hospital-scoped JWT)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    const allUserIds = callerUser
-      ? (await prisma.user.findMany({
-          where: { email: callerUser.email },
-          select: { id: true },
-        })).map((u) => u.id)
-      : [userId];
-
-    // Verify ownership via any of the user's identities
-    const ownership = await prisma.tenantOwner.findFirst({
-      where: { userId: { in: allUserIds }, tenantId },
-    });
+    // Only the owner's own platform account may claim the hospital.
+    const ownerIds = await ownerAccountIds(userId);
+    const ownership = ownerIds.length
+      ? await prisma.tenantOwner.findFirst({ where: { userId: { in: ownerIds }, tenantId } })
+      : null;
 
     if (!ownership) {
       throw AppError.forbidden('You do not own this hospital');
@@ -490,52 +559,8 @@ export const hospitalsService = {
     return tenant;
   },
 
+  /** Hospitals owned, the plan's limit, and whether (and why not) one more can be added. */
   async getHospitalLimit(userId: string) {
-    // Resolve all user IDs sharing the same email (platform + hospital users)
-    const callerUser = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true },
-    });
-
-    if (!callerUser) return { current: 0, max: null, canCreate: true };
-
-    const allUserIds = (
-      await prisma.user.findMany({
-        where: { email: callerUser.email },
-        select: { id: true },
-      })
-    ).map((u) => u.id);
-
-    // Count hospitals owned (excluding __platform__)
-    const current = await prisma.tenantOwner.count({
-      where: { userId: { in: allUserIds }, tenant: { slug: { not: '__platform__' } } },
-    });
-
-    // Check if super_admin (unlimited)
-    const isSuperAdmin = await prisma.userRole.findFirst({
-      where: { userId: { in: allUserIds }, role: { name: 'super_admin' } },
-    });
-
-    if (isSuperAdmin) {
-      return { current, max: null, canCreate: true };
-    }
-
-    // Find user's active subscription plan (user-owned)
-    let max: number | null = null;
-
-    const activeSub = await prisma.userSubscription.findFirst({
-      where: {
-        userId: { in: allUserIds },
-        status: 'active',
-      },
-      include: { plan: { select: { maxHospitals: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    max = activeSub?.plan?.maxHospitals ?? null;
-
-    const canCreate = max === null || current < max;
-
-    return { current, max, canCreate };
+    return publicAllowance(await getCallerAllowance(userId));
   },
 };

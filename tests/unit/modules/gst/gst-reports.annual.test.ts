@@ -142,4 +142,82 @@ describe('getGstr9Summary', () => {
     expect(r.monthlyCheck.agrees).toBe(true);
     expect(r.monthlyCheck.cgstSgstGap).toBe(0);
   });
+
+  // Gap item 312 (retest): lines issued before 20 Nov hold CGST a paisa above SGST.
+  describe('old lines with CGST and SGST one paisa apart', () => {
+    const ODD = { category: 'pharmacy', taxPercent: 5, taxableValue: 1.1, taxAmount: 0.05, cgstAmount: 0.03,
+      sgstAmount: 0.02, totalAmount: 1.15, gstTreatment: 'taxable', description: 'Old strip' };
+    const oddNote = () => note({
+      taxableValue: -1.1, cgstAmount: -0.03, sgstAmount: -0.02, taxAmount: -0.05, totalAmount: -1.15,
+      items: [{ taxPercent: 5, taxableValue: -1.1, cgstAmount: -0.03, sgstAmount: -0.02, igstAmount: 0,
+        cessAmount: 0, taxAmount: -0.05, description: 'Old strip', hsnSacCode: '3004', quantity: 1,
+        gstTreatment: 'taxable', billItem: null }],
+    });
+
+    it('shows equal heads in 4A and 4I, still ties to the months, and lists the lines', async () => {
+      seedBills([billWith([ODD, ODD, TAXED])]);
+      (prisma.creditNote.findMany as any).mockResolvedValue([oddNote()]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+
+      expect(row(r.tables.table4, '4A')).toMatchObject({ cgstAmount: 200.06, sgstAmount: 200.06 });
+      expect(row(r.tables.table4, '4I')).toMatchObject({ cgstAmount: -0.03, sgstAmount: -0.03 });
+      expect(r.monthlyCheck.cgstSgstGap).toBe(0);
+      // The months keep what the documents say; the paisa is its own figure.
+      expect(r.monthlyCheck.sumOfMonths).toMatchObject({ cgstAmount: 200.03, sgstAmount: 200.02 });
+      expect(r.monthlyCheck.roundingAdded).toMatchObject({ cgstAmount: 0, sgstAmount: 0.01 });
+      expect(r.monthlyCheck.difference).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+      expect(r.monthlyCheck.agrees).toBe(true);
+      expect(r.monthlyCheck.roundingLines.map((l) => [l.ref, l.documentNumber, l.sgstAdded])).toEqual([
+        ['4A', 'INV/2026-27/000001', 0.01], ['4A', 'INV/2026-27/000001', 0.01], ['4I', 'CN/1', -0.01],
+      ]);
+      expect(r.tables.table9.taxPayable).toMatchObject({ cgstAmount: 200.03, sgstAmount: 200.03, taxAmount: 400.06 });
+    });
+
+    it('puts a registered buyer’s line in 4B, and nets to nothing when the whole sale is credited', async () => {
+      seedBills([billWith([ODD], { recipientGstin: '27AAPFU0939F1ZV' })]);
+      (prisma.creditNote.findMany as any).mockResolvedValue([oddNote()]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+      expect(row(r.tables.table4, '4B')).toMatchObject({ cgstAmount: 0.03, sgstAmount: 0.03 });
+      expect(r.monthlyCheck.annual).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+      expect(r.monthlyCheck.roundingAdded).toMatchObject({ cgstAmount: 0, sgstAmount: 0 });
+    });
+
+    it('never hides a difference that is not rounding', async () => {
+      seedBills([billWith([{ ...TAXED, cgstAmount: 220, sgstAmount: 180 }])]);
+      const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' });
+      expect(r.monthlyCheck.cgstSgstGap).toBe(40);
+      expect(r.monthlyCheck.roundingLines).toEqual([]);
+    });
+  });
+});
+
+// Goods returned to suppliers: the credit that went back is reversed in the
+// annual return too, so GSTR-9 agrees with the months.
+describe('GSTR-9 Table 7 — goods returned to suppliers', () => {
+  it('reverses the tax on a returned box in 7H, from the B-3 working', async () => {
+    (prisma.bill.findMany as any).mockResolvedValue([]);
+    (prisma.drugBatch.findMany as any).mockImplementation(async (args: any) =>
+      args?.where?.quantityInStock || args?.where?.id ? [] : [{
+        id: 'b1', batchNumber: 'B-1', invoiceNumber: 'SUP/001', invoiceDate: new Date('2026-09-05T00:00:00Z'),
+        createdAt: new Date('2026-09-06T00:00:00Z'), quantityReceived: 10, freeQuantity: 0, purchasePrice: 100,
+        purchaseDiscountPercent: 0, gstPercent: 12,
+        drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+        supplier: { id: 's1', name: 'Acme Pharma', gstNumber: '27AAPFU0939F1ZV' },
+      }]);
+    (prisma.drugReturn.findMany as any).mockResolvedValue([{
+      id: 'r1', createdAt: new Date('2026-09-20T00:00:00Z'), quantity: 1, reason: 'Damaged', status: 'processed',
+      creditNoteNumber: 'SUP/CN/91', creditAmount: 112, batchNumber: 'B-1', expiryDate: null,
+      inputGstPercent: 12, inputTaxableValue: 100, inputCgst: 6, inputSgst: 6, inputIgst: 0,
+      drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+      supplier: { id: 's1', name: 'Acme Pharma', gstNumber: '27AAPFU0939F1ZV', stateCode: '27' },
+      drugBatch: { purchasePrice: 100, purchaseDiscountPercent: 0, gstPercent: 12, invoiceNumber: 'SUP/001',
+        invoiceDate: null, itcEligibility: 'eligible', supplier: { gstNumber: '27AAPFU0939F1ZV' }, drug: null },
+    }]);
+    (prisma.drugStockWriteOff.findMany as any).mockResolvedValue([]);
+    (prisma.stockTransaction.findMany as any).mockResolvedValue([]);
+    const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' } as never);
+    const t7 = (r as any).tables?.table7 ?? (r as any).table7;
+    expect(row(t7, '7H').amount).toBe(12);
+    expect(t7.total).toBe(12);
+  });
 });

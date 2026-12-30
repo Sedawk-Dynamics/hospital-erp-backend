@@ -8,6 +8,17 @@ import { paginationSchema } from '../../shared/pagination';
 export const usersController = {
   // ─── USER CRUD ───────────────────────────────────────────────────────
 
+  /** GET /users/linked-account?email= — does this person already work in another hospital of this owner? */
+  async findLinkedAccount(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw AppError.unauthorized();
+      const data = await usersService.findLinkedAccount(req.user.tenantId, String(req.query.email));
+      sendResponse({ res, message: 'Linked account checked', data });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async create(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       if (!req.user) throw AppError.unauthorized();

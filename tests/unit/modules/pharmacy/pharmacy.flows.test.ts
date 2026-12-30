@@ -35,6 +35,7 @@ function txWith(overrides: Record<string, any> = {}) {
     // a missing model here would look like "no note was raised".
     creditNote: model(), creditNoteItem: model(),
     gstDocumentSeries: model(), tenant: model(),
+    receipt: model(),
     ...overrides,
   };
   (prisma.$transaction as any).mockImplementation((fn: any) => fn(tx));
@@ -167,6 +168,30 @@ describe('Pharmacy — flow coverage (sale / returns / merge / reports)', () => 
       const bill = tx.bill.create.mock.calls[0][0].data;
       expect(bill.amountPaid).toBe(100);
       expect(bill.status).toBe('paid');
+    });
+
+    // Gap 283: the advance used is linked to the deposit receipts it draws on,
+    // oldest first, so the advances register shows it as adjusted.
+    it('links the advance used to the deposit receipts it draws on', async () => {
+      (prisma.patient.findFirst as any).mockResolvedValue({ id: 'p1' });
+      (prisma.admission.findFirst as any).mockResolvedValue({ id: 'adm1', billingCategory: 'package', depositAmount: 1000 });
+      (prisma.bill.aggregate as any).mockResolvedValue({ _sum: { totalAmount: 0, balanceDue: 0 } });
+      const tx = txWith();
+      mockSaleBatch(tx);
+      tx.admission.findUnique.mockResolvedValue({ depositAmount: 1000 });
+      tx.payment.findMany
+        .mockResolvedValueOnce([{ id: 'rc1', amount: 60 }, { id: 'rc2', amount: 500 }])
+        .mockResolvedValueOnce([{ sourceAdvancePaymentId: 'rc1', amount: 20 }]);
+
+      await createPharmacySale(TENANT_ID, USER_ID, {
+        patientId: 'p1',
+        items: [{ drugBatchId: 'b1', quantity: 1, unitPrice: 100, saleUnit: 'pack' }],
+        payments: [{ method: 'advance', amount: 100 }],
+      } as any);
+
+      const rows = tx.payment.create.mock.calls.map((c: any[]) => c[0].data);
+      expect(rows.map((r: any) => [r.sourceAdvancePaymentId, r.amount])).toEqual([['rc1', 40], ['rc2', 60]]);
+      expect(rows.every((r: any) => r.paymentMethod === 'advance')).toBe(true);
     });
 
     it('rejects advance deduction when the patient has no IP admission', async () => {
@@ -456,10 +481,16 @@ describe('Pharmacy — flow coverage (sale / returns / merge / reports)', () => 
       tx.refund.create.mockResolvedValue({ id: 'rf1' });
       tx.bill.update.mockResolvedValue({});
       tx.admission.update.mockResolvedValue({});
+      tx.bill.findFirst.mockResolvedValue({ id: 'adv-bill', billNumber: 'ADV-p1' });
+      tx.payment.create.mockResolvedValue({ id: 'held-1' });
       tx.drugReturn.findUnique.mockResolvedValue({ id: 'r1', status: 'processed', patientId: 'p1', refundId: 'rf1', patient: null });
 
       await processReturn(TENANT_ID, 'r1', USER_ID, { status: 'processed' });
-      expect(tx.admission.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'adm1' } }));
+      expect(tx.admission.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'adm1' } }));      // Gap 283: the credit is advance the hospital now holds — it gets a
+      // receipt on the stay, and is not counted as cash collected.
+      const held = tx.payment.create.mock.calls.map((c: any[]) => c[0].data).find((d: any) => d.paymentType === 'advance');
+      expect(held).toMatchObject({ amount: 50, paymentMethod: 'advance', transactionId: 'IPDEPRCPT:adm1' });
+      expect(tx.receipt.create).toHaveBeenCalled();
     });
   });
 

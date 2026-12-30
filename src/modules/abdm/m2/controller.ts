@@ -1,7 +1,7 @@
 import { AuthenticatedRequest } from "../../../shared/types";
 import { NextFunction } from "express";
 import * as service from './service';
-import { sendResponse } from "@/shared/apiResponse";
+import { sendResponse } from "../../../shared/apiResponse";
 import { Response } from "express";
 import { consentReqRecievedType, consentReqType, generateTokenType, healthInformationTransferType, linkCarecontextType, linkContextNotifyType, linkContextSmsNotifyType, patientCarecontextSchemaType, patientLinkCarecontextOnconfirmType, patientLinkCarecontextType } from "./validation";
 
@@ -41,33 +41,6 @@ export const linkCarecontextSms=async(req:AuthenticatedRequest,res:Response,next
     }
 }
 
-export const patientCarecontext=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientCarecontext(req.body as patientCarecontextSchemaType);
-        sendResponse({res,statusCode:202,message:"Patient Care context data fetched successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const patientLinkCarecontext=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientLinkCarecontext(req.body as patientLinkCarecontextType);
-        sendResponse({res,statusCode:202,message:"Patient Care context link successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
-export const patientLinkCarecontextOnconfirm=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
-    try {
-        const result=await service.patientLinkCarecontextOnconfirm(req.body as patientLinkCarecontextOnconfirmType);
-        sendResponse({res,statusCode:202,message:"Patient Care context link successfully",data:result})
-    } catch (error) {
-        next(error)
-    }
-}
-
 export const consentRequestNotify=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
     try {
         const result=await service.consentRequestNotify(req.body as consentReqType);
@@ -92,6 +65,17 @@ export const healthInformationTransferNotify=async(req:AuthenticatedRequest,res:
     try {
         const result=await service.healthInformationTransferNotify(req.body as healthInformationTransferType);
         sendResponse({res,statusCode:202,message:"Health Information transfer status sent successfully",data:result})
+    } catch (error) {
+        next(error)
+    }
+}
+
+export const fetchPatientsRecords=async(req:AuthenticatedRequest,res:Response,next:NextFunction)=>{
+    try {
+        const tenantId=req.user?.tenantId as string;
+        const patientId=req.params.patientId as string;
+        const result=await service.fetchPatientsRecords(tenantId,patientId);
+        sendResponse({res,statusCode:200,message:"Patients Records fetched successfully",data:result});
     } catch (error) {
         next(error)
     }

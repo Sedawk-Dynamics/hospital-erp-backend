@@ -218,7 +218,8 @@ describe('who may use counselling', () => {
 
   it('grants no other role any counselling action', () => {
     for (const [role, perms] of Object.entries(matrix)) {
-      if (['counsellor', 'admin', 'super_admin'].includes(role)) continue;
+      // The Hospital Manager does what the admin does in the hospital.
+      if (['counsellor', 'admin', 'hospital_manager', 'super_admin'].includes(role)) continue;
       expect(perms.some((p) => p.module === 'counselling'), role).toBe(false);
     }
   });

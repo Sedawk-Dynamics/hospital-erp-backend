@@ -34,7 +34,7 @@ export interface SettingsActor {
 }
 
 /** The only roles that may set a follow-up price. */
-export const FOLLOW_UP_RULE_ROLES = ['super_admin', 'admin'] as const;
+export const FOLLOW_UP_RULE_ROLES = ['super_admin', 'admin', 'hospital_manager'] as const;
 
 export const canEditFollowUpRules = (actor?: SettingsActor | null): boolean =>
   !!actor?.roles?.some((r) => (FOLLOW_UP_RULE_ROLES as readonly string[]).includes(r));

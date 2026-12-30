@@ -13,6 +13,7 @@ import {
   updateRoleSchema,
   assignPermissionsSchema,
   userIdParamSchema,
+  linkedAccountQuerySchema,
 } from './users.validation';
 
 const userRouter = Router();
@@ -84,6 +85,16 @@ userRouter.patch(
   authenticate,
   requireRoles('super_admin'),
   usersController.toggleActiveGlobal,
+);
+
+// Add User (gap #002): does this email already work in another hospital of the
+// same owner? Then the new account reuses that person's password.
+userRouter.get(
+  '/linked-account',
+  authenticate,
+  requirePermission('users', 'create'),
+  validate(linkedAccountQuerySchema),
+  usersController.findLinkedAccount,
 );
 
 userRouter.post(

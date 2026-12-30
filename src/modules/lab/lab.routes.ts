@@ -45,6 +45,22 @@ import {
   cloneLoincMasterSchema,
 } from './lab.validation';
 import * as controller from './lab.controller';
+import * as partnerController from './lab-partners.controller';
+import {
+  reportRangeSchema,
+  reportExportSchema,
+  listPartnerLabsSchema,
+  createPartnerLabSchema,
+  updatePartnerLabSchema,
+  setPartnerLabActiveSchema,
+  listPartnerRatesSchema,
+  upsertPartnerRateSchema,
+  setPartnerRateActiveSchema,
+  outsourceOrderSchema,
+  statementQuerySchema,
+  recordPaymentSchema,
+  voidPaymentSchema,
+} from './lab-partners.validation';
 import * as attachmentService from './lab-attachments.service';
 import * as labService from './lab.service';
 import { labCatalogRoutes } from './lab-catalog.routes';
@@ -131,6 +147,22 @@ labRoutes.patch(
   controller.completeLabOrderItem,
 );
 
+// --- Item 054: partner (outside) labs and their monthly settlement ---
+// Prices, statements and payments are the lab's commercial side, held by the
+// people who already accept and price orders: lab_orders:approve.
+labRoutes.patch('/orders/:id/outsource', authenticate, requirePermission('lab_orders', 'approve'), validate(outsourceOrderSchema), partnerController.outsourceLabOrder);
+labRoutes.get('/partner-labs/statement', authenticate, requirePermission('lab_orders', 'approve'), validate(statementQuerySchema), partnerController.getPartnerStatement);
+labRoutes.get('/partner-labs/statement/export', authenticate, requirePermission('lab_orders', 'approve'), requirePermission('lab_reports', 'export'), validate(statementQuerySchema), partnerController.exportPartnerStatement);
+labRoutes.patch('/partner-labs/payments/:paymentId/void', authenticate, requirePermission('lab_orders', 'approve'), validate(voidPaymentSchema), partnerController.voidPartnerPayment);
+labRoutes.get('/partner-labs', authenticate, requirePermission('lab_orders', 'approve'), validate(listPartnerLabsSchema), partnerController.listPartnerLabs);
+labRoutes.post('/partner-labs', authenticate, requirePermission('lab_orders', 'approve'), validate(createPartnerLabSchema), partnerController.createPartnerLab);
+labRoutes.put('/partner-labs/:id', authenticate, requirePermission('lab_orders', 'approve'), validate(updatePartnerLabSchema), partnerController.updatePartnerLab);
+labRoutes.patch('/partner-labs/:id/active', authenticate, requirePermission('lab_orders', 'approve'), validate(setPartnerLabActiveSchema), partnerController.setPartnerLabActive);
+labRoutes.get('/partner-labs/:id/rates', authenticate, requirePermission('lab_orders', 'approve'), validate(listPartnerRatesSchema), partnerController.listPartnerRates);
+labRoutes.put('/partner-labs/:id/rates/:testId', authenticate, requirePermission('lab_orders', 'approve'), validate(upsertPartnerRateSchema), partnerController.upsertPartnerRate);
+labRoutes.patch('/partner-labs/:id/rates/:testId/active', authenticate, requirePermission('lab_orders', 'approve'), validate(setPartnerRateActiveSchema), partnerController.setPartnerRateActive);
+labRoutes.post('/partner-labs/:id/payments', authenticate, requirePermission('lab_orders', 'approve'), validate(recordPaymentSchema), partnerController.recordPartnerPayment);
+
 // --- Samples ---
 // Sample collection + transit are WARD actions as much as lab ones: the nurse
 // draws at the bedside and sends the sample down. They are gated by ROLE rather
@@ -138,7 +170,7 @@ labRoutes.patch(
 // catalog, TEST PRICING, and order cancel/accept — a ward nurse must not get
 // those just to label a blood tube. (Same precedent as /admissions/:id/type.)
 const SAMPLE_HANDLER_ROLES = [
-  'nurse', 'nurse_admin', 'lab_technician', 'lab_supervisor', 'admin', 'super_admin',
+  'nurse', 'nurse_admin', 'lab_technician', 'lab_supervisor', 'admin', 'hospital_manager', 'super_admin',
 ] as const;
 labRoutes.post('/samples', authenticate, requireRoles(...SAMPLE_HANDLER_ROLES), validate(collectSampleSchema), controller.collectSample);
 labRoutes.get('/samples', authenticate, requirePermission('lab_orders', 'read'), validate(getSamplesSchema), controller.getSamples);
@@ -161,6 +193,16 @@ labRoutes.get('/reports', authenticate, requirePermission('lab_reports', 'read')
 // `/:id` swallowed it, so the lab analytics dashboard only ever got back
 // "Invalid report ID".
 labRoutes.get('/reports/analytics-extended', authenticate, requirePermission('lab_reports', 'read'), controller.getLabAnalyticsExtended);
+// --- Item 054 / 315: report cards. Also before `/reports/:id`. ---
+// Volume and turnaround are operational (lab_reports:read). Revenue is money,
+// so it sits with the people who already price and collect (lab_orders:approve).
+// Downloading any of them is a separate right: lab_reports:export.
+labRoutes.get('/reports/test-volume', authenticate, requirePermission('lab_reports', 'read'), validate(reportRangeSchema), partnerController.getTestVolumeReport);
+labRoutes.get('/reports/tat', authenticate, requirePermission('lab_reports', 'read'), validate(reportRangeSchema), partnerController.getTatReport);
+labRoutes.get('/reports/revenue', authenticate, requirePermission('lab_orders', 'approve'), validate(reportRangeSchema), partnerController.getRevenueReport);
+// Revenue keeps its money gate when downloaded too; registered before the generic export.
+labRoutes.get('/reports/revenue/export', authenticate, requirePermission('lab_orders', 'approve'), requirePermission('lab_reports', 'export'), validate(reportRangeSchema), partnerController.exportRevenueReport);
+labRoutes.get('/reports/:kind/export', authenticate, requirePermission('lab_reports', 'export'), validate(reportExportSchema), partnerController.exportReport);
 labRoutes.get('/reports/:id', authenticate, requirePermission('lab_reports', 'read'), validate(labReportIdParamSchema), controller.getLabReportById);
 labRoutes.patch('/reports/:id/sign', authenticate, requirePermission('lab_reports', 'approve'), validate(signLabReportSchema), controller.signLabReport);
 labRoutes.patch('/reports/:id/publish', authenticate, requirePermission('lab_reports', 'approve'), validate(publishLabReportSchema), controller.publishLabReport);

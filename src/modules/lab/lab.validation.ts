@@ -168,6 +168,10 @@ export const getTestsSchema = z.object({
       .string()
       .transform((val) => val === 'true')
       .optional(),
+    loincOnly: z
+      .string()
+      .transform((val) => val === 'true')
+      .optional(),
   }),
 });
 

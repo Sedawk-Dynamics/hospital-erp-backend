@@ -11,7 +11,7 @@ import { getInventorySettings, getInventorySettingsSafe } from './inventory.sett
 import { notifyInventoryRecipients, hasOpenInventoryAlert } from './inventory.notify';
 import { makeInternalBarcode } from '../pharmacy/pharmacy.barcode';
 import { safePharmacyAudit, drugStockAuditValues } from '../pharmacy/pharmacy.audit';
-import { recordDrugStockMovement, drugOutflowAsStockTransactions } from '../pharmacy/pharmacy.stock-movement';
+import { recordDrugStockMovement, drugOutflowAsStockTransactions, istDayBound } from '../pharmacy/pharmacy.stock-movement';
 import { assertSupplierInvoice, homeStateCode, purchaseLineTax, supplierStateOf } from '../pharmacy/purchase-tax';
 import { formatQty, qtyUnitsOf } from '../pharmacy/pharmacy.units';
 import { checkGstin } from '../../shared/gst';
@@ -1261,11 +1261,16 @@ export async function getStockTransactions(tenantId: string, query: GetStockTran
   if (query.inventoryItemId) where.inventoryItemId = query.inventoryItemId;
   if (query.transactionType) where.transactionType = query.transactionType;
 
-  if (query.fromDate) {
-    where.createdAt = { ...where.createdAt, gte: new Date(query.fromDate) };
+  // ADMIN-349: a bare date is a whole India-time day, inclusive — the same
+  // days Detailed Analysis and the ledger use. As UTC midnight, from = to gave
+  // an empty list and every range lost its last day.
+  const fromDate = istDayBound(query.fromDate, false) ?? undefined;
+  const toDate = istDayBound(query.toDate, true) ?? undefined;
+  if (fromDate) {
+    where.createdAt = { ...where.createdAt, gte: fromDate };
   }
-  if (query.toDate) {
-    where.createdAt = { ...where.createdAt, lte: new Date(query.toDate) };
+  if (toDate) {
+    where.createdAt = { ...where.createdAt, lte: toDate };
   }
 
   if (query.search) {
@@ -1303,18 +1308,30 @@ export async function getStockTransactions(tenantId: string, query: GetStockTran
     withPharmacy
       ? drugOutflowAsStockTransactions(tenantId, {
           take: skip + take,
-          fromDate: query.fromDate ? new Date(query.fromDate) : undefined,
-          toDate: query.toDate ? new Date(query.toDate) : undefined,
+          fromDate,
+          toDate,
           search: query.search,
         })
       : Promise.resolve({ rows: [], total: 0 }),
   ]);
 
-  if (!withPharmacy) return { transactions, total, page, limit };
+  // ADMIN-349: an item moved by a stock transfer names its transfer number,
+  // as the pharmacy rows name their bill / transfer.
+  const withDocNumbers = async (rows: any[]) => {
+    const ids = [
+      ...new Set(rows.filter((t) => t.referenceType === 'stock_transfer' && t.referenceId && !t.documentNumber).map((t) => t.referenceId as string)),
+    ];
+    if (!ids.length) return rows;
+    const found = await prisma.stockTransfer.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, transferNumber: true } });
+    const no = new Map((found ?? []).map((t) => [t.id, t.transferNumber]));
+    return rows.map((t) => (t.documentNumber || !no.has(t.referenceId) ? t : { ...t, documentNumber: no.get(t.referenceId) }));
+  };
+
+  if (!withPharmacy) return { transactions: await withDocNumbers(transactions), total, page, limit };
   const merged = [...transactions, ...pharmacy.rows]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(skip, skip + take);
-  return { transactions: merged, total: total + pharmacy.total, page, limit };
+  return { transactions: await withDocNumbers(merged), total: total + pharmacy.total, page, limit };
 }
 
 export async function getStockTransactionById(tenantId: string, id: string) {

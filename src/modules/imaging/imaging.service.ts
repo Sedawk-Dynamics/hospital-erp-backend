@@ -102,6 +102,7 @@ const RADIOLOGY_INSIDER_ROLES = new Set([
   'radiologist',
   'radiology_admin',
   'admin',
+  'hospital_manager',
   'super_admin',
 ]);
 

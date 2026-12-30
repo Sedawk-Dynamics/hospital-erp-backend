@@ -1,7 +1,10 @@
 import { prisma } from '../../config/database';
 import { getExpiryWasteReport, getDepartmentConsumptionReport } from './inventory.reports.service';
 import { getStockValuation } from './stock-valuation.service';
-import { drugMovementsAsStockTransactions, inventoryTypeForMovement } from '../pharmacy/pharmacy.stock-movement';
+import {
+  drugMovementsAsStockTransactions, inventoryTypeForMovement, documentNumbersFor, movementLogStart,
+  preLogWindow, rebuildPreLogMovements,
+} from '../pharmacy/pharmacy.stock-movement';
 import { formatDrugQty, UNIT_SELECT } from '../pharmacy/pharmacy.units';
 
 // ============================================================
@@ -66,7 +69,9 @@ export async function getInventoryDetailedReport(tenantId: string, range: Range)
       select: { status: true, quantityTransferred: true },
     }),
     getExpiryWasteReport(tenantId, { fromDate: range.fromDate, toDate: range.toDate }),
-    getDepartmentConsumptionReport(tenantId, { fromDate: range.fromDate, toDate: range.toDate }),
+    // ADMIN-349: the report's own India-time window (a bare date there meant
+    // UTC midnight, 5½ hours off the rest of this report).
+    getDepartmentConsumptionReport(tenantId, { fromDate: from.toISOString(), toDate: to.toISOString() }),
     getStockValuation(tenantId),
   ]);
 
@@ -270,34 +275,28 @@ export async function getConsumptionTransactions(
     const list = ((moves ?? []) as any[]).filter(
       (m) => inventoryTypeForMovement(m.movementType, m.quantity) === 'stock_out',
     );
-    const ids = (type: string) => [
-      ...new Set(list.filter((m) => m.referenceType === type && m.referenceId).map((m) => m.referenceId as string)),
-    ];
-    const saleIds = ids('pharmacy_sale');
-    const transferIds = ids('stock_transfer');
-    const returnIds = ids('drug_return');
-    const [batches, bills, transfers, returns] = await Promise.all([
-      prisma.drugBatch.findMany({
-        where: { tenantId, id: { in: [...new Set(list.map((m) => m.drugBatchId as string))] } },
-        select: { id: true, batchNumber: true },
-      }),
-      saleIds.length
-        ? prisma.bill.findMany({ where: { tenantId, id: { in: saleIds } }, select: { id: true, billNumber: true } })
+    // ADMIN-349: plus the outflows from before the movement log, exactly as the
+    // rollup (drugMovementsAsStockTransactions) adds them.
+    const preLog = preLogWindow(from, to, await movementLogStart(tenantId));
+    const rebuilt = preLog
+      ? (await rebuildPreLogMovements(tenantId, preLog, { drugIds: [query.refId], outflowOnly: true })).filter(
+          (m) => inventoryTypeForMovement(m.movementType, m.quantity) === 'stock_out',
+        )
+      : [];
+    const [batches, docNumber] = await Promise.all([
+      list.length
+        ? prisma.drugBatch.findMany({
+            where: { tenantId, id: { in: [...new Set(list.map((m) => m.drugBatchId as string))] } },
+            select: { id: true, batchNumber: true },
+          })
         : Promise.resolve([]),
-      transferIds.length
-        ? prisma.stockTransfer.findMany({ where: { tenantId, id: { in: transferIds } }, select: { id: true, transferNumber: true } })
-        : Promise.resolve([]),
-      returnIds.length
-        ? prisma.drugReturn.findMany({ where: { tenantId, id: { in: returnIds } }, select: { id: true, returnNumber: true } })
-        : Promise.resolve([]),
+      documentNumbersFor(tenantId, list),
     ]);
     const batchNo = new Map(((batches ?? []) as any[]).map((b) => [b.id as string, b.batchNumber as string]));
-    const docNo = new Map<string, string | null>([
-      ...((bills ?? []) as any[]).map((b): [string, string | null] => [b.id, b.billNumber ?? null]),
-      ...((transfers ?? []) as any[]).map((t): [string, string | null] => [t.id, t.transferNumber ?? null]),
-      ...((returns ?? []) as any[]).map((r): [string, string | null] => [r.id, r.returnNumber ?? null]),
-    ]);
-    rows = list.map((m) => {
+    const toRow = (m: {
+      id: string; createdAt: Date; batchNumber: string | null; movementType: string; referenceType: string | null;
+      documentNumber: string | null; party: string | null; quantity: number; unitCost: unknown;
+    }): ConsumptionTransaction => {
       const qty = Math.abs(m.quantity);
       const unit = m.unitCost != null ? Number(m.unitCost) : null;
       // The same totalCost the rollup derives in drugMovementsAsStockTransactions.
@@ -305,17 +304,23 @@ export async function getConsumptionTransactions(
       return {
         id: m.id,
         date: m.createdAt,
-        batchNumber: batchNo.get(m.drugBatchId) ?? null,
+        batchNumber: m.batchNumber,
         movementType: m.movementType,
         documentType: m.referenceType ?? null,
-        documentNumber: (m.referenceId ? docNo.get(m.referenceId) : null) ?? m.notes ?? null,
+        documentNumber: m.documentNumber,
         party: m.party ?? null,
         quantity: qty,
         quantityText: formatDrugQty(qty, drug),
         unitCost: unit,
         value: round2(movementValue({ totalCost, unitCost: unit, quantity: qty })),
       };
-    });
+    };
+    rows = [
+      ...rebuilt.map((m) => toRow({ ...m, createdAt: m.date, batchNumber: m.batchNumber })),
+      ...list.map((m) =>
+        toRow({ ...m, batchNumber: batchNo.get(m.drugBatchId) ?? null, documentNumber: docNumber(m) ?? m.notes ?? null }),
+      ),
+    ].sort((x, y) => x.date.getTime() - y.date.getTime());
     rawTotal = rows.reduce((sum, r) => sum + r.value, 0);
   } else {
     const [item, txns] = await Promise.all([

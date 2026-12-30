@@ -268,7 +268,7 @@ gstRoutes.get(
       });
       sendResponse({
         res,
-        message: `GSTR-1 JSON for ${returnPeriod(q.from as string, q.to as string)}`,
+        message: `GSTR-1 JSON for ${returnPeriodLabel(returnPeriod(q.from as string, q.to as string))}`,
         data: out,
       });
     } catch (err) {

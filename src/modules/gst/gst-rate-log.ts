@@ -193,6 +193,126 @@ export async function recordItemRateChange(input: {
   }
 }
 
+/** One item change for {@link recordItemRateChanges}. */
+export interface ItemRateChangeRow {
+  tenantId: string;
+  itemType: ItemKind;
+  itemId: string;
+  itemName?: string | null;
+  before: ItemTaxState | null;
+  after: ItemTaxState;
+  reason: string;
+  changedBy?: string | null;
+  /** When it happened, if not now — a change recovered from the audit log. */
+  changedAt?: Date;
+}
+
+/** Whether a before/after pair moved the rate, the code or the treatment. */
+export function itemTaxChanged(before: ItemTaxState | null, after: ItemTaxState): boolean {
+  return !(
+    before &&
+    sameRate(before.rate, after.rate) &&
+    sameText(before.code, after.code) &&
+    sameText(before.treatment, after.treatment)
+  );
+}
+
+/**
+ * Many item changes at once — a job that touches hundreds of items, like the
+ * medicine GST classifier at start-up (gap item 279). Unchanged pairs are
+ * dropped. Best effort, like the single form: it never stops the job.
+ */
+export async function recordItemRateChanges(rows: ItemRateChangeRow[]): Promise<number> {
+  const changed = rows.filter((r) => itemTaxChanged(r.before, r.after));
+  if (!changed.length) return 0;
+  try {
+    await ensureItemRateChangeTable();
+    const res = await prisma.gstItemRateChange.createMany({
+      data: changed.map((r) => ({
+        tenantId: r.tenantId,
+        itemType: r.itemType,
+        itemId: r.itemId,
+        itemName: r.itemName?.slice(0, 255) ?? null,
+        previousRate: r.before?.rate ?? null,
+        newRate: r.after.rate ?? null,
+        previousCode: r.before?.code ?? null,
+        newCode: r.after.code ?? null,
+        previousTreatment: r.before?.treatment ?? null,
+        newTreatment: r.after.treatment ?? null,
+        action: r.before ? 'update' : 'create',
+        reason: r.reason.slice(0, 500),
+        changedBy: r.changedBy ?? null,
+        ...(r.changedAt ? { changedAt: r.changedAt } : {}),
+      })),
+    });
+    return res?.count ?? changed.length;
+  } catch (err) {
+    logger.error({ err, rows: changed.length }, 'Could not log item GST changes — the changes themselves stand');
+    return 0;
+  }
+}
+
+/** The first change this hospital's item log holds — the date it can answer from. Null when empty. */
+export async function itemChangeLogStart(tenantId: string): Promise<Date | null> {
+  try {
+    await ensureItemRateChangeTable();
+    const first = await prisma.gstItemRateChange.findFirst({
+      where: { tenantId },
+      orderBy: { changedAt: 'asc' },
+      select: { changedAt: true },
+    });
+    return first?.changedAt ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const AUDIT_FIELDS = {
+  drug_formulary: { itemType: 'drug', rate: 'taxPercent', code: 'hsnCode', name: 'drugName' },
+  service_tariff: { itemType: 'service', rate: 'gstRatePercent', code: 'sacCode', name: 'serviceName' },
+} as const;
+
+/**
+ * Gap item 279: an item GST change recovered from the general audit log, which
+ * kept the old and new values of drug and service edits before the item change
+ * log existed. Null when the entry did not touch the rate, code or treatment.
+ *
+ * A value the entry does not mention is unknown, not changed: it is taken from
+ * the other side so it does not read as a change it never was.
+ */
+export function itemChangeFromAudit(entry: {
+  tenantId: string; entityType: string; entityId: string | null; action: string;
+  oldValues: unknown; newValues: unknown; userId: string | null; createdAt: Date;
+}): ItemRateChangeRow | null {
+  const f = AUDIT_FIELDS[entry.entityType as keyof typeof AUDIT_FIELDS];
+  if (!f || !entry.entityId || (entry.action !== 'update' && entry.action !== 'create')) return null;
+  const o = (entry.oldValues ?? null) as Record<string, unknown> | null;
+  const n = (entry.newValues ?? {}) as Record<string, unknown>;
+  const has = (x: Record<string, unknown> | null, k: string) => !!x && Object.prototype.hasOwnProperty.call(x, k);
+  const keys = [f.rate, f.code, 'gstTreatment'];
+  if (!keys.some((k) => has(n, k))) return null;
+  const rate = (v: unknown) => (v == null || v === '' ? null : Number(v));
+  const text = (v: unknown) => (v == null || v === '' ? null : String(v));
+  const pick = (k: string, side: 'old' | 'new') =>
+    side === 'new' ? (has(n, k) ? n[k] : o?.[k]) : (has(o, k) ? o![k] : n[k]);
+  const after: ItemTaxState = { rate: rate(pick(f.rate, 'new')), code: text(pick(f.code, 'new')), treatment: text(pick('gstTreatment', 'new')) };
+  const before: ItemTaxState | null = o
+    ? { rate: rate(pick(f.rate, 'old')), code: text(pick(f.code, 'old')), treatment: text(pick('gstTreatment', 'old')) }
+    : null;
+  if (!itemTaxChanged(before, after)) return null;
+  return {
+    tenantId: entry.tenantId,
+    itemType: f.itemType,
+    itemId: entry.entityId,
+    itemName: text(n[f.name] ?? o?.[f.name]),
+    before,
+    after,
+    reason: 'Recovered from the audit log',
+    changedBy: entry.userId,
+    changedAt: entry.createdAt,
+  };
+}
+
 /**
  * The reason to record against an item's GST change (gap items 263 / 279).
  *

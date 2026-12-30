@@ -6,6 +6,7 @@ import { assertTaxedServicesHaveSac } from '../billing/billing.gst-checks';
 const CONSULTATION_SAC = '999312';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
+import { assertWeeklyFree, assertDatesFree, assertBackToWeeklyFree } from './schedule-clash';
 import { getPaginationParams } from '../../shared/pagination';
 import {
   REGISTRATION_FEE_REFERENCE_TYPE,
@@ -629,8 +630,10 @@ export async function updateDoctorSchedule(doctorId: string, data: UpdateDoctorS
     }
   }
 
-  // Delete existing schedules and recreate them
+  // Delete existing schedules and recreate them. First refuse any shift that
+  // overlaps this doctor's timings in another hospital (gap #002).
   await prisma.$transaction(async (tx) => {
+    await assertWeeklyFree(tx, doctorId, data.schedules);
     await tx.doctorSchedule.deleteMany({
       where: { doctorId },
     });
@@ -936,6 +939,10 @@ export async function upsertScheduleOverride(
   const date = normalizeDate(data.date);
 
   return prisma.$transaction(async (tx) => {
+    // Refuse timings that overlap this doctor's timings in another hospital
+    // on this date (gap #002). A day off cannot clash.
+    if (!data.isDayOff) await assertDatesFree(tx, doctorId, [date], data.shifts);
+
     const existing = await tx.doctorScheduleOverride.findUnique({
       where: { doctorId_date: { doctorId, date } },
     });
@@ -1028,6 +1035,13 @@ export async function bulkApplyOverrides(
   let skipped = 0;
 
   await prisma.$transaction(async (tx) => {
+    // Refuse timings that overlap this doctor's timings in another hospital on
+    // any date that will be written (gap #002). Skipped dates keep their own.
+    if (!data.isDayOff) {
+      const written = data.skipExisting ? dates.filter((d) => !existingByDate.has(d.getTime())) : dates;
+      await assertDatesFree(tx, doctorId, written, data.shifts);
+    }
+
     for (const date of dates) {
       const existingId = existingByDate.get(date.getTime());
 
@@ -1079,7 +1093,13 @@ export async function deleteScheduleOverride(tenantId: string, overrideId: strin
   });
   if (!override) throw AppError.notFound('Schedule override not found');
 
-  await prisma.doctorScheduleOverride.delete({ where: { id: overrideId } });
+  // The date goes back to the weekly pattern. Refuse that when the weekly
+  // timings would overlap this doctor's timings in another hospital that day
+  // (gap #002).
+  await prisma.$transaction(async (tx) => {
+    await assertBackToWeeklyFree(tx, override.doctorId, override.date);
+    await tx.doctorScheduleOverride.delete({ where: { id: overrideId } });
+  });
   return { ok: true };
 }
 

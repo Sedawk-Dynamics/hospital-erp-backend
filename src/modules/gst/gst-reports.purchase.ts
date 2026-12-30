@@ -159,6 +159,18 @@ export function supplierGstinProblem(gstin: string | null | undefined): string |
 }
 
 /**
+ * Whether the purchase behind a return or write-off was claimed as credit at
+ * all, judged exactly as B-1 judges it: blocked or partly eligible on the
+ * batch, or bought from a supplier without a valid GSTIN. Credit that was
+ * never taken cannot be reversed — subtracting it would take it off twice.
+ */
+function creditNotTaken(eligibility: unknown, supplierGstin: string | null | undefined, taxAmount: number): boolean {
+  const stored = String(eligibility ?? 'eligible');
+  if (stored === 'ineligible' || stored === 'partly') return true;
+  return taxAmount > 0 && supplierGstinProblem(supplierGstin) != null;
+}
+
+/**
  * B-1 — GST Purchase Register. One row per batch received.
  *
  * Dated by the SUPPLIER'S invoice date where there is one, because that is the
@@ -354,9 +366,17 @@ export async function getItcSummary(
   // turnover. Read rather than recomputed so B-2 and B-3 can never disagree.
   let reversals = 0;
   let reversalNote = 'Rule 42/43 working could not be read';
+  // R from the same working — the credit that went back with the goods (B-6).
+  let returned = 0;
+  let returnedNote = 'Rule 42/43 working could not be read';
+  // X — reversal beyond this period's credit, which the eligible rung carries.
+  let payBack = 0;
   try {
     const working = await getItcReversalWorking(tenantId, query);
     reversals = working.reversal.total;
+    returned = working.returnedCredit.total;
+    payBack = working.creditToPayBack;
+    returnedNote = working.working.find((w) => w.step === 'R')?.source ?? returnedNote;
     // `exemptRatioPercent` is already a percentage. It was being multiplied by
     // a hundred again, which printed "exempt turnover 9817% of total".
     reversalNote = `Rule 42 D1 + D2 for the period (exempt turnover ${
@@ -366,7 +386,9 @@ export async function getItcSummary(
     /* leave at zero and say so */
   }
 
-  const eligible = r2(Math.max(0, gross - ineligible - reversals));
+  // Not floored at zero: when more credit goes back than this period gave,
+  // the rung is the amount owed, and GSTR-3B adds it to the tax payable.
+  const eligible = r2(gross - ineligible - returned - reversals);
 
   return {
     period,
@@ -398,6 +420,12 @@ export async function getItcSummary(
             : `${ineligibleRows.length} blocked and ${partlyRows.length} partly-eligible purchase(s) under section 17(5)`,
       },
       {
+        key: 'returned',
+        label: 'Returned to suppliers, written off or expired',
+        amount: returned,
+        source: returnedNote,
+      },
+      {
         key: 'reversals',
         label: 'Rule 42 / 43 reversal',
         amount: reversals,
@@ -407,7 +435,9 @@ export async function getItcSummary(
         key: 'eligible',
         label: 'Eligible ITC',
         amount: eligible,
-        source: 'Gross less ineligible less the reversal',
+        source: payBack > 0
+          ? `Gross less ineligible, returned and the reversal — below zero: ${payBack.toFixed(2)} more goes back than this period's credit and is payable (GSTR-3B)`
+          : 'Gross less ineligible, less returned, less the reversal',
       },
       {
         key: 'claimed',
@@ -525,6 +555,55 @@ function monthsLeftOf(receivedAt: Date, asAt: Date): number {
   return Math.max(0, 60 - months);
 }
 
+/**
+ * R in the Rule 42 working — the credit that has to go back because the goods
+ * did, read from B-6 so the two reports can never disagree.
+ *
+ * B-6 failing must not take GSTR-3B down with it, but it must not pass
+ * silently either: the result says it is unreadable and the working prints a
+ * warning, because a zero here is exactly the under-reversal it exists to stop.
+ */
+async function readReturnedCredit(tenantId: string, query: SalesReportQuery) {
+  try {
+    const b6 = await getPurchaseReturns(tenantId, query);
+    const t = b6.totals;
+    const writeOffs = t.pharmacyWriteOffs + t.expiredPharmacyBatches;
+    return {
+      total: t.totalTaxToReverse,
+      byHead: { cgst: t.totalCgstToReverse, sgst: t.totalSgstToReverse, igst: t.totalIgstToReverse },
+      vendorReturns: t.returns,
+      writeOffs,
+      unreadable: false,
+      source: t.returns + writeOffs === 0
+        ? 'B-6 Returns & Write-offs — nothing returned or written off in this period'
+        : `B-6 Returns & Write-offs — ${t.returns} vendor return(s), ${writeOffs} write-off(s) or expired batch(es)`,
+    };
+  } catch (err) {
+    void err;
+    return {
+      total: 0,
+      byHead: { cgst: 0, sgst: 0, igst: 0 },
+      vendorReturns: 0,
+      writeOffs: 0,
+      unreadable: true,
+      source: 'B-6 could not be read — NOT taken off; see the note',
+    };
+  }
+}
+
+/**
+ * C3 head by head. The Rule 42 reversal is a share of the COMMON credit, so it
+ * is spread over the heads that hold credit in the proportion they hold it.
+ * A head already below zero (goods returned on it beyond its credit) keeps
+ * that shortfall and takes no share — spreading over it would hide what is
+ * owed on that head.
+ */
+function netByHead(heads: { cgst: number; sgst: number; igst: number }, reversal: number) {
+  const positive = Math.max(0, heads.cgst) + Math.max(0, heads.sgst) + Math.max(0, heads.igst);
+  const share = (h: number) => (h > 0 && positive > 0 ? r2(h - (h / positive) * reversal) : r2(h));
+  return { cgst: share(heads.cgst), sgst: share(heads.sgst), igst: share(heads.igst) };
+}
+
 export async function getItcReversalWorking(tenantId: string, query: SalesReportQuery = {}) {
   // The period, for the Rule 43 schedule and the annual true-up below.
   const { from, to } = dateRange(query);
@@ -537,9 +616,10 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
   // function while this function awaited `getItcSummary`, which hung and then
   // exhausted the heap. Both want the same figure and B-1 is where it comes
   // from, so both read B-1.
-  const [register, turnover] = await Promise.all([
+  const [register, turnover, returned] = await Promise.all([
     getPurchaseRegister(tenantId, query),
     getExemptTurnover(tenantId, query),
+    readReturnedCredit(tenantId, query),
   ]);
 
   // Rule 42's own names, kept so the working can be read beside the rule.
@@ -563,19 +643,38 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
   const T1 = 0;
   const T2 = 0;
   const T3 = r2(blockedRows.reduce((t, l) => t + l.taxAmount, 0));
-  const C1 = r2(T - (T1 + T2 + T3));
+  // R — credit that goes back because the goods did: returned to the supplier,
+  // or written off / expired (section 17(5)(h)). B-6's "Total tax to reverse".
+  // It comes off BEFORE Rule 42 apportions anything: goods that went back
+  // were used for neither taxable nor exempt supplies, so none of their credit
+  // belongs in the common pool to be split.
+  const R = returned.total;
+  const C1 = r2(T - (T1 + T2 + T3) - R);
+  // The credit left, head by head. A head can go below zero when the goods
+  // returned were bought in an earlier period on that head.
+  const headsAfterReturns = {
+    cgst: r2(heads.cgst - returned.byHead.cgst),
+    sgst: r2(heads.sgst - returned.byHead.sgst),
+    igst: r2(heads.igst - returned.byHead.igst),
+  };
+  // More going back than this period's credit: nothing is left to apportion,
+  // and the excess is still owed — it is reversed out of the credit ledger or
+  // paid, so it is carried as its own line rather than lost to a floor at zero.
+  const X = C1 < 0 ? r2(-C1) : 0;
   const T4 = 0;
-  const C2 = r2(C1 - T4);
+  const C2 = r2(Math.max(0, C1) - T4);
 
-  const E = turnover.exemptTurnover;
-  const F = turnover.totalTurnover;
+  // Net of credit notes (M-19): the same exempt turnover GSTR-1 Table 8 and
+  // GSTR-3B 3.1(c) declare. A refunded exempt bill is not exempt turnover.
+  const E = turnover.netExemptTurnover ?? turnover.exemptTurnover;
+  const F = turnover.netTotalTurnover ?? turnover.totalTurnover;
   // D1 — the exempt share of the common credit. This is the number.
   const D1 = F > 0 ? r2((E / F) * C2) : 0;
   // D2 — deemed 5% for non-business use. Nothing here is non-business: a
   // hospital's stock is bought for the hospital, so this stays at zero rather
   // than reversing credit on an assumption.
   const D2 = 0;
-  const C3 = r2(C2 - (D1 + D2));
+  const C3 = r2(C2 - (D1 + D2) - X);
 
   // ── Step 11. Rule 43 — capital goods, spread over sixty months ──────────
   //
@@ -665,10 +764,15 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
     try {
       const annual = await getExemptTurnover(tenantId, { ...query, from: yearFrom, to: yearTo });
       const annualRegister = await getPurchaseRegister(tenantId, { ...query, from: yearFrom, to: yearTo });
-      const annualT = r2(annualRegister.rows
+      const annualReturned = await readReturnedCredit(tenantId, { ...query, from: yearFrom, to: yearTo });
+      // The year's common credit, after what went back with the goods — the
+      // same order as the month's working.
+      const annualT = r2(Math.max(0, annualRegister.rows
         .filter((l) => !(l.itcEligibility === 'ineligible' || l.itcEligibility === 'partly'))
-        .reduce((t, l) => t + l.taxAmount, 0));
-      const annualRatio = annual.totalTurnover > 0 ? annual.exemptTurnover / annual.totalTurnover : 0;
+        .reduce((t, l) => t + l.taxAmount, 0) - annualReturned.total));
+      const annualE = annual.netExemptTurnover ?? annual.exemptTurnover;
+      const annualF = annual.netTotalTurnover ?? annual.totalTurnover;
+      const annualRatio = annualF > 0 ? annualE / annualF : 0;
       const annualD1 = r2(annualT * annualRatio);
       return {
         financialYear: fy,
@@ -703,32 +807,53 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
           ? `${blockedRows.length} purchase(s) marked ineligible or partly eligible` +
             (noGstinRows.length ? `, ${noGstinRows.length} of them from a supplier with no valid GSTIN` : '')
           : 'Nothing blocked in this period' },
+      { step: 'R', label: 'Returned to suppliers, written off or expired — credit that goes back', amount: R,
+        source: returned.source },
       { step: 'C1', label: 'Credit credited to the electronic credit ledger', amount: C1,
-        source: 'T − (T1 + T2 + T3)' },
+        source: 'T − (T1 + T2 + T3) − R' },
       { step: 'T4', label: 'Used exclusively for taxable supplies', amount: T4,
         source: 'Not recorded — see the note' },
       { step: 'C2', label: 'Common credit', amount: C2, source: 'C1 − T4' },
-      { step: 'E', label: 'Exempt turnover in the period', amount: E,
-        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover' },
-      { step: 'F', label: 'Total turnover in the period', amount: F,
+      { step: 'E', label: 'Exempt turnover in the period (net of credit notes)', amount: E,
+        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover — the GSTR-1 Table 8 figure' },
+      { step: 'F', label: 'Total turnover in the period (net of credit notes)', amount: F,
         source: 'A-7 Exempt, Nil-rated and Non-GST Turnover' },
       { step: 'D1', label: 'Common credit attributable to exempt supplies — REVERSE', amount: D1,
         source: '(E ÷ F) × C2' },
       { step: 'D2', label: 'Deemed 5% for non-business use', amount: D2,
         source: `${NON_BUSINESS_PERCENT}% of C2, where any non-business use exists` },
-      { step: 'C3', label: 'Credit the hospital keeps', amount: C3, source: 'C2 − (D1 + D2)' },
+      ...(X > 0
+        ? [{ step: 'X', label: 'Credit going back beyond this period’s credit — payable', amount: X,
+            source: 'R is more than T − (T1 + T2 + T3): the excess is still owed' }]
+        : []),
+      { step: 'C3', label: 'Credit the hospital keeps', amount: C3,
+        source: X > 0 ? 'C2 − (D1 + D2) − X' : 'C2 − (D1 + D2)' },
     ],
-    exemptRatioPercent: turnover.exemptRatio,
+    exemptRatioPercent: F > 0 ? r2((E / F) * 100) : 0,
     /** Steps 11 and 12 of the section 11.3 working. */
     rule43: capitalGoods,
     annualTrueUp: trueUp,
-    /** Credit that may be taken at all — T less what is blocked (T3). */
+    /** Credit that may be taken — T less what is blocked (T3) and what went back with the goods (R). */
     creditAvailable: C1,
     /** Total input tax before anything is blocked. */
     totalInputTax: T,
+    /**
+     * R — the credit that went back with the goods, from B-6. `unreadable` is
+     * true when B-6 could not be read, in which case NOTHING was taken off and
+     * the working says so.
+     */
+    returnedCredit: {
+      total: R,
+      byHead: returned.byHead,
+      vendorReturns: returned.vendorReturns,
+      writeOffs: returned.writeOffs,
+      unreadable: returned.unreadable,
+    },
+    /** X — reversal beyond this period's credit, owed out of the ledger or in cash. */
+    creditToPayBack: X,
     blockedCredit: { total: T3, purchases: blockedRows.length, fromSuppliersWithoutGstin: noGstinRows.length },
-    /** The credit available, head by head. */
-    creditAvailableByHead: heads,
+    /** The credit available, head by head, after R. */
+    creditAvailableByHead: headsAfterReturns,
     reversal: { total: r2(D1 + D2), d1: D1, d2: D2 },
     /** C3 — what the hospital actually keeps. */
     netCreditAvailable: C3,
@@ -739,15 +864,11 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
      * the reversal is spread across the three in the proportion they were
      * claimed. Doing it any other way would leave a head negative.
      */
-    netCreditByHead:
-      C1 > 0
-        ? {
-            cgst: r2((heads.cgst / C1) * C3),
-            sgst: r2((heads.sgst / C1) * C3),
-            igst: r2((heads.igst / C1) * C3),
-          }
-        : { cgst: 0, sgst: 0, igst: 0 },
+    netCreditByHead: netByHead(headsAfterReturns, r2(D1 + D2)),
     notes: [
+      ...(returned.unreadable
+        ? ['B-6 Returns & Write-offs could not be read, so the credit on goods returned or written off has NOT been taken off. Do not file from this working until B-6 opens.']
+        : []),
       'Rule 42 requires input tax to be split by the use it is put to (T1–T4). This system does not record that split, so the whole of the month’s input tax is treated as common credit — the conservative reading. Adjust by hand where exclusive use can be identified.',
       COVERAGE_NOTE,
     ],
@@ -799,6 +920,10 @@ export async function getPurchaseReturns(
         select: {
           purchasePrice: true, purchaseDiscountPercent: true, gstPercent: true,
           invoiceNumber: true, invoiceDate: true,
+          // Whether credit was taken on the purchase at all: a return of goods
+          // whose credit was blocked has nothing to give back.
+          itcEligibility: true,
+          supplier: { select: { gstNumber: true } },
           drug: { select: { drugName: true, hsnCode: true } },
         },
       },
@@ -836,6 +961,11 @@ export async function getPurchaseReturns(
       : b?.gstPercent == null ? null : Number(b.gstPercent);
     const taxToReverse = storedTax ?? (rate != null ? r2(taxableValue * (rate / 100)) : 0);
     const drug = r.drug ?? b?.drug ?? null;
+    const notCounted = String(r.status) === 'rejected'
+      ? 'rejected'
+      : creditNotTaken(b?.itcEligibility, b?.supplier?.gstNumber ?? r.supplier?.gstNumber, taxToReverse)
+        ? 'credit_not_taken'
+        : null;
     return {
       returnId: r.id,
       date: r.createdAt,
@@ -860,6 +990,13 @@ export async function getPurchaseReturns(
       // Gap 273: the head-wise split stored on the return from the purchase
       // batch; derived from the supplier's state for an older return.
       ...headsOnly(splitInput(taxToReverse, { ...r, supplier: r.supplier }, homeState)),
+      /**
+       * Why this row is left out of the reversal, or null when it counts.
+       * `rejected`: the goods never went back. `credit_not_taken`: the purchase
+       * was blocked (section 17(5), or no valid supplier GSTIN), so no credit
+       * was taken on it and none can be given back.
+       */
+      notCounted,
     };
   });
 
@@ -878,18 +1015,26 @@ export async function getPurchaseReturns(
   // being usable and it is the only date the row carries. A batch that expired
   // before the period and is still in stock has already been reported in the
   // period it expired in.
+  // Only stock that HAS expired: a batch whose expiry falls later in the
+  // period is still saleable today, and its credit is not lost until it does
+  // expire. B-3 takes this total off the credit, so a future date here would
+  // reverse credit early.
+  const now = new Date();
+  const expiredWindow = window
+    ? { ...(window.gte ? { gte: window.gte } : {}), lte: window.lte && window.lte < now ? window.lte : now }
+    : { lt: now };
   const expiredBatches = await prisma.drugBatch.findMany({
     where: {
       tenantId,
       quantityInStock: { gt: 0 },
       ...(query.supplierId ? { supplierId: query.supplierId } : {}),
-      ...(window ? { expiryDate: window } : { expiryDate: { lt: new Date() } }),
+      expiryDate: expiredWindow,
     },
     orderBy: { expiryDate: 'asc' },
     select: {
       id: true, batchNumber: true, expiryDate: true, quantityInStock: true,
       purchasePrice: true, purchaseDiscountPercent: true, gstPercent: true,
-      invoiceNumber: true, invoiceDate: true,
+      invoiceNumber: true, invoiceDate: true, itcEligibility: true,
       drug: { select: { drugName: true, hsnCode: true } },
       supplier: { select: { id: true, name: true, gstNumber: true, stateCode: true } },
     },
@@ -903,11 +1048,12 @@ export async function getPurchaseReturns(
       b.purchasePrice == null
         ? null
         : r2(Number(b.purchasePrice) * (1 - Number(b.purchaseDiscountPercent ?? 0) / 100));
-    const taxableValue = netRate == null ? 0 : r2(netRate * b.quantityInStock);
+    const taxableValue = netRate == null ? 0 : r2(netRate * Number(b.quantityInStock ?? 0));
     const rate = b.gstPercent == null ? null : Number(b.gstPercent);
     const tax = rate == null ? 0 : r2(taxableValue * (rate / 100));
     return {
       batchId: b.id,
+      notCounted: creditNotTaken(b.itcEligibility, b.supplier?.gstNumber, tax) ? 'credit_not_taken' as const : null,
       date: b.expiryDate,
       drugName: b.drug?.drugName ?? '',
       hsnCode: b.drug?.hsnCode ?? null,
@@ -968,6 +1114,16 @@ export async function getPurchaseReturns(
     },
     orderBy: { createdAt: 'asc' },
   });
+  // The purchase each write-off came from, to tell whether credit was taken on
+  // it in the first place.
+  const writeOffBatchIds = [...new Set(drugWriteOffs.map((w) => w.drugBatchId).filter(Boolean))];
+  const writeOffBatches = writeOffBatchIds.length
+    ? await prisma.drugBatch.findMany({
+        where: { tenantId, id: { in: writeOffBatchIds } },
+        select: { id: true, itcEligibility: true, supplier: { select: { gstNumber: true } } },
+      })
+    : [];
+  const writeOffBatch = new Map((writeOffBatches ?? []).map((b) => [b.id, b]));
   const pharmacyWriteOffs = drugWriteOffs.map((w) => {
     const taxableValue = w.taxableValue == null ? 0 : r2(Number(w.taxableValue));
     const rate = w.gstPercent == null ? null : Number(w.gstPercent);
@@ -977,8 +1133,12 @@ export async function getPurchaseReturns(
     const taxToReverse = stored
       ? r2(Number(w.inputCgst ?? 0) + Number(w.inputSgst ?? 0) + Number(w.inputIgst ?? 0))
       : rate != null ? r2(taxableValue * (rate / 100)) : 0;
+    const source = writeOffBatch.get(w.drugBatchId);
     return {
       writeOffId: w.id,
+      notCounted: source && creditNotTaken(source.itcEligibility, source.supplier?.gstNumber, taxToReverse)
+        ? 'credit_not_taken' as const
+        : null,
       date: w.createdAt,
       writeOffType: w.writeOffType,
       drugName: w.drugName ?? '',
@@ -994,6 +1154,13 @@ export async function getPurchaseReturns(
     };
   });
   const sumOf = <T,>(list: T[], f: (x: T) => number) => r2(list.reduce((t, x) => t + f(x), 0));
+  // Only what has to go back is totalled. A rejected return, or goods whose
+  // credit was blocked when they were bought, stays listed but adds nothing.
+  const counted = <T extends { notCounted: string | null }>(list: T[]) => list.filter((x) => x.notCounted == null);
+  const liveReturns = counted(rows);
+  const liveWriteOffs = counted(pharmacyWriteOffs);
+  const liveExpired = counted(expiredPharmacy);
+  const all = [...liveReturns, ...liveWriteOffs, ...liveExpired];
 
   return {
     period: { from: query.from ?? null, to: query.to ?? null },
@@ -1006,36 +1173,43 @@ export async function getPurchaseReturns(
     expiredPharmacyBatches: expiredPharmacy,
     expiryWriteOffs: expired,
     totals: {
-      returns: rows.length,
-      returnedValue: r2(rows.reduce((t, x) => t + x.taxableValue, 0)),
-      taxToReverse: r2(rows.reduce((t, x) => t + x.taxToReverse, 0)),
+      returns: liveReturns.length,
+      returnedValue: sumOf(liveReturns, (x) => x.taxableValue),
+      taxToReverse: sumOf(liveReturns, (x) => x.taxToReverse),
+      /** Listed but not reversed: rejected returns, and goods bought on blocked credit. */
+      returnsNotCounted: rows.length - liveReturns.length,
+      writeOffsNotCounted: pharmacyWriteOffs.length - liveWriteOffs.length + expiredPharmacy.length - liveExpired.length,
       /** Sent back with no credit note from the supplier — chase these. */
       withoutSupplierCreditNote: rows.filter((x) => !x.supplierCreditNoteNumber).length,
       expiryWriteOffs: expired.length,
       expiredValue: r2(expired.reduce((t, x) => t + x.value, 0)),
-      expiredPharmacyBatches: expiredPharmacy.length,
-      expiredPharmacyValue: r2(expiredPharmacy.reduce((t, x) => t + x.taxableValue, 0)),
+      expiredPharmacyBatches: liveExpired.length,
+      expiredPharmacyValue: sumOf(liveExpired, (x) => x.taxableValue),
       /** 17(5)(h) on pharmacy stock — the figure this report exists to find. */
-      expiredPharmacyTaxToReverse: r2(expiredPharmacy.reduce((t, x) => t + x.taxToReverse, 0)),
-      pharmacyWriteOffs: pharmacyWriteOffs.length,
-      pharmacyWriteOffTaxToReverse: r2(pharmacyWriteOffs.reduce((t, x) => t + x.taxToReverse, 0)),
+      expiredPharmacyTaxToReverse: sumOf(liveExpired, (x) => x.taxToReverse),
+      pharmacyWriteOffs: liveWriteOffs.length,
+      pharmacyWriteOffTaxToReverse: sumOf(liveWriteOffs, (x) => x.taxToReverse),
       // Gap 273: head-wise totals for each table, and the reversal across all
       // of them — vendor returns, write-offs and expired stock on the shelf.
-      returnCgst: sumOf(rows, (x) => x.cgstAmount),
-      returnSgst: sumOf(rows, (x) => x.sgstAmount),
-      returnIgst: sumOf(rows, (x) => x.igstAmount),
-      pharmacyWriteOffValue: sumOf(pharmacyWriteOffs, (x) => x.taxableValue),
-      pharmacyWriteOffCgst: sumOf(pharmacyWriteOffs, (x) => x.cgstAmount),
-      pharmacyWriteOffSgst: sumOf(pharmacyWriteOffs, (x) => x.sgstAmount),
-      pharmacyWriteOffIgst: sumOf(pharmacyWriteOffs, (x) => x.igstAmount),
-      expiredPharmacyCgst: sumOf(expiredPharmacy, (x) => x.cgstAmount),
-      expiredPharmacySgst: sumOf(expiredPharmacy, (x) => x.sgstAmount),
-      expiredPharmacyIgst: sumOf(expiredPharmacy, (x) => x.igstAmount),
-      totalTaxToReverse: r2(
-        sumOf(rows, (x) => x.taxToReverse) +
-          sumOf(pharmacyWriteOffs, (x) => x.taxToReverse) +
-          sumOf(expiredPharmacy, (x) => x.taxToReverse),
-      ),
+      returnCgst: sumOf(liveReturns, (x) => x.cgstAmount),
+      returnSgst: sumOf(liveReturns, (x) => x.sgstAmount),
+      returnIgst: sumOf(liveReturns, (x) => x.igstAmount),
+      pharmacyWriteOffValue: sumOf(liveWriteOffs, (x) => x.taxableValue),
+      pharmacyWriteOffCgst: sumOf(liveWriteOffs, (x) => x.cgstAmount),
+      pharmacyWriteOffSgst: sumOf(liveWriteOffs, (x) => x.sgstAmount),
+      pharmacyWriteOffIgst: sumOf(liveWriteOffs, (x) => x.igstAmount),
+      expiredPharmacyCgst: sumOf(liveExpired, (x) => x.cgstAmount),
+      expiredPharmacySgst: sumOf(liveExpired, (x) => x.sgstAmount),
+      expiredPharmacyIgst: sumOf(liveExpired, (x) => x.igstAmount),
+      /**
+       * The credit that has to go back this period. B-3 takes it off the
+       * available credit before Rule 42, and B-2, GSTR-3B and GSTR-9 read it
+       * from there — one figure everywhere.
+       */
+      totalTaxToReverse: sumOf(all, (x) => x.taxToReverse),
+      totalCgstToReverse: sumOf(all, (x) => x.cgstAmount),
+      totalSgstToReverse: sumOf(all, (x) => x.sgstAmount),
+      totalIgstToReverse: sumOf(all, (x) => x.igstAmount),
     },
     notes: [
       'Tax on a return is reversed at the rate PAID on the batch it was bought on, not at today’s rate.',

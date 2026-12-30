@@ -1,7 +1,3 @@
-// NRCeS Wellness Record document bundle builder.
-// Mostly Observations grouped into sections (vitals, measurements, etc).
-// Pure function: map your DB rows -> these inputs, then call build.
-// Codes are text-now / code-ready: pass loincCode or snomedCode to emit coding[].
 import { randomUUID } from "node:crypto";
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
@@ -51,8 +47,6 @@ const codeable = (c: Coded) => {
     return { ...(coding ? { coding } : {}), text: c.text };
 };
 const section = (title: string, refs: string[]) => ({ title, entry: refs.map((r) => ({ reference: r })) });
-
-
 
 
 

@@ -96,6 +96,10 @@ export async function getCreditNoteRegister(tenantId: string, query: SalesReport
       bill: {
         select: {
           billNumber: true, invoiceNumber: true, gstDocumentType: true, billDate: true,
+          isInterState: true, recipientGstin: true,
+          // The invoice's whole value: a note to an unregistered buyer goes to
+          // CDNUR only when the sale it reverses was a B2C large invoice.
+          totalAmount: true,
           status: true,
           // Whether the invoice this note reverses still has lines. Cancelling
           // a counter sale removes them, and a supply that is no longer in the
@@ -145,6 +149,15 @@ export async function getCreditNoteRegister(tenantId: string, query: SalesReport
     againstInvoiceNumber: c.bill?.invoiceNumber ?? null,
     againstBillNumber: c.bill?.billNumber ?? null,
     againstBillDate: c.bill?.billDate ?? null,
+    /**
+     * Whether the supply being reversed was inter-state, and to a registered
+     * buyer — the original bill's own answer. GSTR-1 Table 8 nets a note off
+     * the row its supply was declared in; the note's place-of-supply code alone
+     * cannot say that (a hospital service is supplied where the hospital is).
+     */
+    againstBillInterState: c.bill ? !!c.bill.isInterState : null,
+    againstBillRegistered: c.bill ? !!c.bill.recipientGstin : null,
+    againstBillTotal: c.bill ? n(c.bill.totalAmount) : null,
     againstDocumentType: c.bill?.gstDocumentType ?? null,
     patientId: c.patientId,
     patientName: c.patient ? fullName(c.patient) : null,
@@ -584,6 +597,17 @@ export async function getGstr3bSummary(tenantId: string, query: SalesReportQuery
     cgst: outward.cgstAmount,
     sgst: outward.sgstAmount,
   };
+  // A head below zero is credit owed back — goods returned or written off
+  // beyond that head's credit this period. It is a liability on that head and
+  // is set off, like any other, from the credit that remains.
+  const reversalAddedToLiability = { igst: 0, cgst: 0, sgst: 0 };
+  for (const h of ['igst', 'cgst', 'sgst'] as const) {
+    if (ledger[h] < 0) {
+      reversalAddedToLiability[h] = r2(-ledger[h]);
+      due[h] = r2(due[h] - ledger[h]);
+      ledger[h] = 0;
+    }
+  }
   const use = (from: 'igst' | 'cgst' | 'sgst', against: 'igst' | 'cgst' | 'sgst') => {
     const amount = r2(Math.min(ledger[from], due[against]));
     if (amount <= 0) return 0;
@@ -615,10 +639,18 @@ export async function getGstr3bSummary(tenantId: string, query: SalesReportQuery
     outwardNonGst: r2(exempt.nonGst.taxableValue + reversed.non_gst.taxableValue),
     /** 4 — input tax credit, after the Rule 42/43 reversal. */
     inputTaxCredit: {
+      /** Credit before goods returned or written off — T less what is blocked. */
+      beforeReturns: r2(itc.creditAvailable + itc.returnedCredit.total),
+      /** Tax on goods returned to suppliers, written off or expired (B-6, step R). */
+      returnedOrWrittenOff: itc.returnedCredit.total,
+      /** True when B-6 could not be read and nothing was taken off. */
+      returnedUnreadable: itc.returnedCredit.unreadable,
       available: itc.creditAvailable,
       reversed: itc.reversal.total,
       net: netItc,
     },
+    /** Credit owed back beyond this period's credit, added to the tax payable head by head. */
+    reversalAddedToLiability,
     /**
      * What is actually payable in cash once credit is set off — head by head,
      * in the statutory order.

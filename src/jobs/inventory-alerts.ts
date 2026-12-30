@@ -30,7 +30,7 @@ export async function runInventoryAlertsJob() {
         where: {
           tenantId: tenant.id,
           isActive: true,
-          userRoles: { some: { role: { name: { in: ['admin', 'inventory_manager', 'pharmacy_admin'] } } } },
+          userRoles: { some: { role: { name: { in: ['admin', 'hospital_manager', 'inventory_manager', 'pharmacy_admin'] } } } },
         },
         select: { id: true },
       });

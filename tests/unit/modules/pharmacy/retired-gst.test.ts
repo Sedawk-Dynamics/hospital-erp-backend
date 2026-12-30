@@ -123,6 +123,32 @@ describe('262 — imports', () => {
     expect(p.drugFormulary.createMany.mock.calls[0][0].data.map((d: any) => d.drugName)).toEqual(['Goodcillin']);
   });
 
+  it('263: an imported drug puts its first GST rate in the change log', async () => {
+    p.drugMaster.findUnique.mockResolvedValue(master({ name: 'Goodcillin', gstRate: 5 }));
+    p.drugFormulary.findFirst.mockResolvedValue(null);
+    p.drugFormulary.create.mockResolvedValue({ ...DRUG, id: 'f1', drugName: 'Goodcillin', taxPercent: 5, category: 'product' });
+    await importFormularyItem(T, ADMIN, { drugMasterId: 'm1' } as any);
+    await vi.waitFor(() => expect(p.gstItemRateChange.create).toHaveBeenCalledTimes(1));
+    expect(p.gstItemRateChange.create.mock.calls[0][0].data).toMatchObject({
+      tenantId: T, itemType: 'drug', itemId: 'f1', itemName: 'Goodcillin', previousRate: null, newRate: 5, newCode: '3004',
+      action: 'create', reason: 'Imported from the drug catalogue',
+    });
+  });
+
+  it('263: a bulk import logs every new drug, and a failed log does not fail the import', async () => {
+    p.drugMaster.findMany.mockResolvedValue([master({ gstRate: 5 }), master({ id: 'm2', name: 'Goodcillin', gstRate: 18 })]);
+    p.drugFormulary.createMany.mockResolvedValue({ count: 2 });
+    p.drugFormulary.findMany.mockResolvedValueOnce([]).mockResolvedValue([
+      { id: 'f1', drugName: 'Catcillin', taxPercent: 5, hsnCode: '3004', gstTreatment: null },
+      { id: 'f2', drugName: 'Goodcillin', taxPercent: 18, hsnCode: '3004', gstTreatment: null },
+    ]);
+    p.gstItemRateChange.create.mockRejectedValueOnce(new Error('log down'));
+    const r = await importFormularyItemsBulk(T, ADMIN, { drugMasterIds: ['m1', 'm2'] });
+    expect(r.created).toBe(2);
+    await vi.waitFor(() => expect(p.gstItemRateChange.create).toHaveBeenCalledTimes(2));
+    expect(p.gstItemRateChange.create.mock.calls.map((c: any) => [c[0].data.itemId, c[0].data.newRate])).toEqual([['f1', 5], ['f2', 18]]);
+  });
+
   it('an HSN paste saves the good rows, rejects the bad one and logs the change', async () => {
     p.hsnGstRate.findUnique.mockResolvedValue(null);
     p.hsnGstRate.create.mockResolvedValue({});

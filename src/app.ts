@@ -110,7 +110,7 @@ app.use(slowRequestLogger);
 
 // Health check
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: formatDateTimeIST(new Date()) });
+  res.json({ status: 'ok', build: 'abdm-flat-schema-check-1', timestamp: formatDateTimeIST(new Date()) });
 });
 
 // Serve uploaded files statically.

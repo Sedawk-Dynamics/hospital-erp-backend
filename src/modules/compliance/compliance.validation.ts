@@ -249,12 +249,39 @@ export const createOtRequestSchema = z.object({
       notes: z.string().max(5000).optional(),
       // Gap 351: the desk saw the clash list and chose to book anyway.
       overrideConflicts: z.boolean().optional(),
+      /** Required when an emergency takes a busy slot. */
+      overrideReason: z.string().max(500).optional(),
     })
     .refine((d) => d.procedureName || d.surgeryName, {
       message: 'Either procedureName or surgeryName is required',
       path: ['surgeryName'],
     }),
 });
+
+/** Which rooms an emergency could use this minute. */
+export const emergencyRoomsSchema = z.object({
+  query: z.object({
+    patientId: z.string().uuid().optional(),
+    anaesthetistId: z.string().uuid().optional(),
+    durationMinutes: z.coerce.number().int().positive().max(1440).optional(),
+  }),
+});
+export type EmergencyRoomsQuery = z.infer<typeof emergencyRoomsSchema>['query'];
+
+export const bookEmergencyOtSchema = z.object({
+  body: z.object({
+    patientId: z.string().uuid('Choose the patient'),
+    surgeryName: z.string().trim().min(1, 'Write the surgery name').max(255),
+    // The surgery cannot start without their check, so they are named now.
+    anaesthetistId: z.string().uuid('Choose the anaesthetist'),
+    otId: z.string().uuid('Choose the OT room'),
+    durationMinutes: z.number().int().positive().max(1440).optional(),
+    preOpDiagnosis: z.string().trim().max(2000).optional(),
+    /** Needed when the room, a doctor or the patient is already booked now. */
+    reason: z.string().trim().max(500).optional(),
+  }),
+});
+export type BookEmergencyOtInput = z.infer<typeof bookEmergencyOtSchema>['body'];
 
 export const getOtRequestsQuerySchema = z.object({
   query: paginationSchema.extend({
@@ -322,6 +349,8 @@ export const scheduleOtSchema = z.object({
     rescheduleReason: z.string().max(2000).optional(),
     // Gap 351: the desk saw the clash list and chose to book anyway.
     overrideConflicts: z.boolean().optional(),
+    /** Required when an emergency takes a busy slot. */
+    overrideReason: z.string().max(500).optional(),
   }),
 });
 
@@ -345,6 +374,14 @@ export const otScheduleResponseSchema = z.object({
 
 // Update existing OT request — used by the UI for in-flight edits like start
 // surgery, end surgery, mark cancelled, attach post-op notes.
+/** Why an emergency goes ahead without consent, or although not fit. */
+const otStartOverrideSchema = z.object({
+  consentReason: z.string().trim().min(3, 'Give the reason').max(500).optional(),
+  consentDoctorIds: z.array(z.string().uuid()).length(2, 'Choose two doctors').optional(),
+  notFitReason: z.string().trim().min(3, 'Give the reason').max(500).optional(),
+});
+export type OtStartOverride = z.infer<typeof otStartOverrideSchema>;
+
 export const updateOtRequestSchema = z.object({
   params: z.object({ id: z.string().uuid() }),
   body: z.object({
@@ -364,8 +401,13 @@ export const updateOtRequestSchema = z.object({
     speciality: z.string().max(100).optional(),
     // Gap 351: confirmed override when a surgeon change clashes.
     overrideConflicts: z.boolean().optional(),
+    /** Required when an emergency takes a busy slot. */
+    overrideReason: z.string().max(500).optional(),
     // Gap 354: confirmed start/complete before the scheduled date.
     confirmEarly: z.boolean().optional(),
+    startOverride: otStartOverrideSchema.optional(),
+    /** A booked surgery turns out to be an emergency. It cannot be turned back. */
+    urgency: z.literal('emergency').optional(),
   }),
 });
 
@@ -402,6 +444,79 @@ export const otIdParamSchema = z.object({
   params: z.object({ id: z.string().uuid('Invalid operating theater ID') }),
 });
 
+// --- OT room calendar ---
+const otClock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:mm');
+const otDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
+  }, 'Invalid date');
+
+export const otCalendarSchema = z.object({
+  params: z.object({ id: z.string().uuid('Invalid operating theater ID') }),
+  query: z
+    .object({ from: otDay, to: otDay })
+    .refine((q) => q.to >= q.from, { message: 'The end date must be on or after the start date', path: ['to'] })
+    .refine((q) => Date.parse(q.to) - Date.parse(q.from) <= 42 * 86_400_000, {
+      message: 'Ask for at most six weeks at a time',
+      path: ['to'],
+    }),
+});
+
+export const otRoomHoursSchema = z.object({
+  params: z.object({ id: z.string().uuid('Invalid operating theater ID') }),
+  body: z.object({
+    /** Null clears the hours: the room can then be booked at any time. */
+    weeklyHours: z
+      .array(
+        z
+          .object({ day: z.number().int().min(0).max(6), open: z.boolean(), start: otClock, end: otClock })
+          .refine((h) => !h.open || h.end > h.start, {
+            message: 'Closing time must be after opening time',
+            path: ['end'],
+          }),
+      )
+      .length(7, 'Give the hours for all seven days')
+      .refine((list) => new Set(list.map((h) => h.day)).size === list.length, 'Each day can appear only once')
+      .nullable(),
+  }),
+});
+
+export const createOtBlockSchema = z.object({
+  params: z.object({ id: z.string().uuid('Invalid operating theater ID') }),
+  body: z
+    .object({
+      startDate: otDay,
+      endDate: otDay,
+      startTime: otClock.optional(),
+      endTime: otClock.optional(),
+      reason: z.string().trim().min(3, 'Give a reason').max(255),
+    })
+    .refine((b) => b.endDate >= b.startDate, {
+      message: 'The end date must be on or after the start date',
+      path: ['endDate'],
+    })
+    .refine((b) => !!b.startTime === !!b.endTime, {
+      message: 'Give both a start and an end time, or neither for the whole day',
+      path: ['endTime'],
+    })
+    .refine((b) => !b.startTime || !b.endTime || b.endTime > b.startTime, {
+      message: 'End time must be after start time',
+      path: ['endTime'],
+    }),
+});
+
+export const removeOtBlockSchema = z.object({
+  params: z.object({
+    id: z.string().uuid('Invalid operating theater ID'),
+    blockId: z.string().uuid('Invalid block ID'),
+  }),
+});
+
+export type OtRoomHoursInput = z.infer<typeof otRoomHoursSchema>['body'];
+export type CreateOtBlockInput = z.infer<typeof createOtBlockSchema>['body'];
 export type UpdateOtRequestInput = z.infer<typeof updateOtRequestSchema>['body'];
 export type CreateOtInput = z.infer<typeof createOtSchema>['body'];
 export type UpdateOtInput = z.infer<typeof updateOtSchema>['body'];
@@ -521,3 +636,58 @@ export type UpdateIncidentInput = z.infer<typeof updateIncidentSchema>['body'];
 export type InvestigateIncidentInput = z.infer<typeof investigateIncidentSchema>['body'];
 export type CloseIncidentInput = z.infer<typeof closeIncidentSchema>['body'];
 export type GetIncidentsQuery = z.infer<typeof getIncidentsQuerySchema>['query'];
+
+// ── OT consent ──────────────────────────────────────────────
+
+export const recordOtConsentSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z
+    .object({
+      formId: z.string().uuid(),
+      /** The version on screen, so nobody signs wording they were not shown. */
+      formVersion: z.number().int().positive(),
+      decision: z.enum(['agreed', 'refused']),
+      refusalReason: z.string().trim().min(3, 'Give the reason for refusing').max(500).optional(),
+      signedByName: z.string().trim().min(1, 'Enter who is signing').max(150),
+      /** "Self", or how the signer is related to the patient. */
+      signedByRelation: z.string().trim().min(1, 'Enter the relation to the patient').max(50),
+      data: z.record(z.string(), z.unknown()),
+    })
+    .refine((b) => b.decision === 'agreed' || !!b.refusalReason, {
+      message: 'Give the reason for refusing',
+      path: ['refusalReason'],
+    }),
+});
+export type RecordOtConsentInput = z.infer<typeof recordOtConsentSchema>['body'];
+
+// ── Anaesthesia check ───────────────────────────────────────
+
+const anaesthesiaDecision = z.enum(['fit', 'fit_high_risk', 'not_fit']);
+const anaesthesiaRemarks = z.string().trim().max(2000);
+
+export const saveAnaesthesiaDraftSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z.object({
+    data: z.record(z.string(), z.unknown()),
+    decision: anaesthesiaDecision.nullish(),
+    remarks: anaesthesiaRemarks.nullish(),
+  }),
+});
+export type SaveAnaesthesiaDraftInput = z.infer<typeof saveAnaesthesiaDraftSchema>['body'];
+
+export const submitAnaesthesiaCheckSchema = z.object({
+  params: z.object({ id: z.string().uuid() }),
+  body: z
+    .object({
+      data: z.record(z.string(), z.unknown()),
+      decision: anaesthesiaDecision,
+      remarks: anaesthesiaRemarks.nullish(),
+      /** The latest submitted check on screen, so one form is not sent twice. */
+      previousCheckId: z.string().uuid().nullable(),
+    })
+    .refine((b) => b.decision === 'fit' || (b.remarks?.length ?? 0) >= 3, {
+      message: 'Write the reason or the risk for this decision',
+      path: ['remarks'],
+    }),
+});
+export type SubmitAnaesthesiaCheckInput = z.infer<typeof submitAnaesthesiaCheckSchema>['body'];

@@ -8,7 +8,7 @@ export const hospitalBrandingRoutes = Router();
 
 // Hospital admin only (super_admin also allowed): the per-hospital PDF/print
 // branding that every document inherits.
-const adminOnly = [authenticate, requireRoles('super_admin', 'admin')];
+const adminOnly = [authenticate, requireRoles('super_admin', 'admin', 'hospital_manager')];
 
 hospitalBrandingRoutes.get('/', ...adminOnly, controller.getBranding);
 // Gap 374/363: read-only letterhead for every signed-in staff member, so

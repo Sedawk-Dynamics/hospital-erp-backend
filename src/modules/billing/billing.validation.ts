@@ -451,7 +451,7 @@ export const receivableLinesQuerySchema = z.object({
     figure: z
       .enum([
         'billed', 'received', 'adjusted', 'disallowed', 'writtenOff', 'outstanding',
-        'approvedReceivable', 'awaitingDecision', 'otherPayer', 'patientOutstanding',
+        'approvedReceivable', 'awaitingDecision', 'otherPayer', 'patientOutstanding', 'claimAboveBill',
       ])
       .default('outstanding'),
   }),
@@ -546,6 +546,8 @@ export const getPendingOrdersQuerySchema = z.object({
 export const billOtRequestSchema = z.object({
   params: z.object({ otRequestId: z.string().uuid('Invalid OT request ID') }),
   body: z.object({
+    /** The price chosen from the hospital's price list. Without it, the price already set or matched by name. */
+    serviceTariffId: z.string().uuid('Choose a price from the list').optional(),
     collectPayment: z.boolean().optional(),
     paymentMethod: z
       .enum(['cash', 'credit_card', 'debit_card', 'bank_transfer', 'upi', 'cheque', 'insurance', 'wallet', 'other'])

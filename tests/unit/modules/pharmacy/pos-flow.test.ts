@@ -89,6 +89,40 @@ describe('G-6 — an admitted patient at the counter', () => {
     expect(bill.admissionId).toBeUndefined();
   });
 
+  it('ADMIN-267: issues the exempt line as a Bill of Supply with no tax on it', async () => {
+    (prisma.admission.findFirst as any).mockResolvedValue({ id: 'adm-1', billingCategory: 'cash', depositAmount: 0 });
+    (prisma.$queryRaw as any).mockResolvedValue([{ admission_type: 'ip' }]);
+    const tx = saleTx();
+
+    await createPharmacySale(TENANT_ID, USER_ID, { patientId: 'p1', items: [line], paymentMethod: 'cash' } as any);
+
+    const item = tx.billItem.create.mock.calls[0][0].data;
+    expect(Number(item.cgstAmount ?? 0) + Number(item.sgstAmount ?? 0) + Number(item.igstAmount ?? 0)).toBe(0);
+    const bill = tx.bill.create.mock.calls[0][0].data;
+    expect(Number(bill.taxAmount ?? 0)).toBe(0);
+  });
+
+  it('ADMIN-267: taxes the admitted patient at the item rate when the hospital turns the exemption off', async () => {
+    (prisma.tenant.findFirst as any).mockResolvedValue({
+      themeConfig: { gst: { registered: true, gstin: VALID_GSTIN, inpatientCompositeExempt: false } },
+    });
+    (prisma.admission.findFirst as any).mockResolvedValue({ id: 'adm-1', billingCategory: 'cash', depositAmount: 0 });
+    (prisma.$queryRaw as any).mockResolvedValue([{ admission_type: 'ip' }]);
+    const tx = saleTx();
+
+    await createPharmacySale(TENANT_ID, USER_ID, { patientId: 'p1', items: [line], paymentMethod: 'cash' } as any);
+
+    const item = tx.billItem.create.mock.calls[0][0].data;
+    expect(item.gstTreatment).toBe('taxable');
+    expect(item.taxPercent).toBe(5);
+    expect(item.rateSource).not.toBe('inpatient_composite');
+    // Still an IP-tagged counter sale, now carrying the 5% tax (₹100 + ₹5).
+    const bill = tx.bill.create.mock.calls[0][0].data;
+    expect(bill.encounterType).toBe('ip');
+    expect(Number(bill.taxAmount)).toBe(5);
+    expect(Number(item.cgstAmount) + Number(item.sgstAmount)).toBe(5);
+  });
+
   it('keeps an outpatient sale taxable and tagged OP', async () => {
     const tx = saleTx();
     await createPharmacySale(TENANT_ID, USER_ID, { patientId: 'p1', items: [line], paymentMethod: 'cash' } as any);

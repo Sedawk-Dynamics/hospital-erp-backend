@@ -21,6 +21,11 @@ FROM base AS runner
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# Fidelius ABDM encryption CLI (Java). tsc only emits .ts, so the gradle launch
+# script + jars are copied straight into dist next to the compiled encryption.js
+# (which invokes dist/modules/abdm/fidelius/bin/fidelius-cli).
+COPY src/modules/abdm/fidelius/bin ./dist/modules/abdm/fidelius/bin
+COPY src/modules/abdm/fidelius/lib ./dist/modules/abdm/fidelius/lib
 COPY --from=build /app/dist-seed ./dist-seed
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY prisma ./prisma
@@ -34,7 +39,8 @@ COPY scripts ./scripts
 COPY src ./src
 # LOINC master CSV — read by the loinc-master seed (LOINC_CSV_PATH).
 COPY data ./data
-RUN apk add --no-cache unzip && cd data/snomed && unzip -o '*.zip' && rm -f *.zip
+# unzip: SNOMED seed. openjdk17-jre-headless: Fidelius ABDM encryption CLI.
+RUN apk add --no-cache unzip openjdk17-jre-headless && cd data/snomed && unzip -o '*.zip' && rm -f *.zip
 RUN mkdir -p /app/uploads
 VOLUME ["/app/uploads"]
 EXPOSE 4000

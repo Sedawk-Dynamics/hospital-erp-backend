@@ -61,7 +61,7 @@ describe('a service to an out-of-state registered buyer', () => {
   it('is intra-state in the B2B register and the GSTR-1 file', async () => {
     seed([b2b]);
     const reg = await getB2bRegister(T, PERIOD);
-    expect(reg.invoices[0]).toMatchObject({ recipientGstin: MH, placeOfSupplyStateCode: '33', isInterState: false, cgstAmount: 90, sgstAmount: 90, igstAmount: 0 });
+    expect(reg.invoices[0]).toMatchObject({ recipientGstin: MH, recipientLegalName: 'Acme', patientName: 'A B', placeOfSupplyStateCode: '33', isInterState: false, cgstAmount: 90, sgstAmount: 90, igstAmount: 0 });
     const inv = ((await buildGstr1Json(T, PERIOD)).json.b2b as any[])[0].inv[0];
     expect(inv.pos).toBe('33');
     expect(inv.itms[0].itm_det).toMatchObject({ camt: 90, samt: 90, iamt: 0 });
@@ -155,7 +155,10 @@ describe('goods shipped out of the state to an unregistered buyer', () => {
   it('a credit note follows the original document', async () => {
     seed([ship], [note()]);
     const { json } = await buildGstr1Json(T, PERIOD);
-    expect((json.cdnur as any[])[0]).toMatchObject({ pos: '29', inum: 'INV/ship' });
+    // The sale was a small B2C invoice, so its note is netted into the Table 7
+    // total for place of supply 29 — which comes to nothing — not filed in CDNUR.
+    expect(json.cdnur).toBeUndefined();
+    expect(((json.b2cs as any[]) ?? []).filter((r) => r.pos === '29')).toEqual([]);
     const out: any = buildNoteIrnPayload(note({ recipientGstin: MH }) as any, SELLER);
     expect(out.payload.BuyerDtls.Pos).toBe('29');
     expect(out.payload.ItemList[0]).toMatchObject({ IgstAmt: 180, CgstAmt: 0 });

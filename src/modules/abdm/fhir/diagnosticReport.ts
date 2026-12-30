@@ -1,15 +1,8 @@
-// NRCeS Diagnostic Report document bundle builder.
-// Pure function: map your DB rows -> these inputs, then call build.
-// Codes are text-now / code-ready: pass snomedCode or loincCode to emit coding[].
-// Lab results can go as discrete Observations (result[]) and/or a PDF
-// (presentedForm). Pass whichever you have.
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
 const LOINC = "http://loinc.org";
-
-// ---- inputs (dynamic) ----
 type Coded = { text: string; snomedCode?: string; loincCode?: string; display?: string };
 
 export type DiagnosticReportInput = {
@@ -56,7 +49,6 @@ const urn = (id: string) => `urn:uuid:${id}`;
 const profile = (p: string) => ({ profile: [`${NRCES}/${p}`] });
 const fullName = (p: { firstName: string; lastName?: string }) =>
     [p.firstName, p.lastName].filter(Boolean).join(" ");
-// Prefers LOINC, then SNOMED; always carries text. Drops coding when neither code given.
 const codeable = (c: Coded) => {
     const coding =
         c.loincCode ? [{ system: LOINC, code: c.loincCode, display: c.display ?? c.text }]

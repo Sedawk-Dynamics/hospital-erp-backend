@@ -55,6 +55,8 @@ export interface SalesLine {
   /** OP / IP — an admitted patient's supply follows different rules. */
   patientType: 'ip' | 'op';
   recipientGstin: string | null;
+  /** The buyer's registered name; on a B2B invoice it is not the patient's. */
+  recipientLegalName: string | null;
   placeOfSupplyStateCode: string | null;
   isInterState: boolean;
   itemId: string;
@@ -153,7 +155,7 @@ export async function getSalesRegister(
     select: {
       id: true, billNumber: true, invoiceNumber: true, gstDocumentType: true,
       billDate: true, status: true, financialYear: true, admissionId: true, encounterType: true,
-      recipientGstin: true, placeOfSupplyStateCode: true, isInterState: true, supplierStateCode: true,
+      recipientGstin: true, recipientLegalName: true, placeOfSupplyStateCode: true, isInterState: true, supplierStateCode: true,
       patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
       generator: { select: { firstName: true, lastName: true } },
       billItems: {
@@ -196,6 +198,7 @@ export async function getSalesRegister(
         // becoming the admission's running bill (gap item 267).
         patientType: (b.encounterType === 'ip' || b.encounterType === 'op' ? b.encounterType : b.admissionId ? 'ip' : 'op') as 'ip' | 'op',
         recipientGstin: b.recipientGstin,
+        recipientLegalName: b.recipientLegalName ?? null,
         // #265: a document with no place of supply stamped (a counter sale, an
         // older consultation) was supplied at the hospital. Every report below
         // folds this one value, so none of them can answer differently.
@@ -462,6 +465,7 @@ export async function getB2bRegister(tenantId: string, query: SalesReportQuery =
       documentType: f.documentType,
       billDate: f.billDate,
       recipientGstin: f.recipientGstin,
+      recipientLegalName: f.recipientLegalName,
       placeOfSupplyStateCode: f.placeOfSupplyStateCode,
       isInterState: f.isInterState,
       patientName: f.patientName,
@@ -571,6 +575,32 @@ export async function getExemptTurnover(tenantId: string, query: SalesReportQuer
   );
   const totalTurnover = r2(exemptTurnover + taxable.taxableValue + zeroRated.taxableValue);
 
+  // M-19: the same figures NET of the credit and debit notes against them —
+  // the notes GSTR-1 Table 8 and GSTR-3B 3.1(c) take off, chosen the same way
+  // (notesThatReduceOutward). Rule 42 turns on this ratio, so a refunded or
+  // cancelled exempt bill must not stay in E. The gross figures above stay as
+  // they are: Table 8, 3B and GSTR-9 read them and apply the notes themselves.
+  const notesNetted = { exempt: 0, nilRated: 0, nonGst: 0, taxable: 0, zeroRated: 0, count: 0 };
+  try {
+    const { getCreditNoteRegister, notesThatReduceOutward } = await import('./gst-reports.returns');
+    const register = await getCreditNoteRegister(tenantId, query);
+    for (const c of notesThatReduceOutward(register?.rows ?? [])) {
+      const v = (t: string) => Number((c.byTreatment as Record<string, { taxableValue?: number }>)[t]?.taxableValue ?? 0);
+      notesNetted.exempt = r2(notesNetted.exempt + v('exempt'));
+      notesNetted.nilRated = r2(notesNetted.nilRated + v('nil_rated'));
+      notesNetted.nonGst = r2(notesNetted.nonGst + v('non_gst'));
+      notesNetted.taxable = r2(notesNetted.taxable + v('taxable'));
+      notesNetted.zeroRated = r2(notesNetted.zeroRated + v('zero_rated'));
+      notesNetted.count += 1;
+    }
+  } catch {
+    // No notes readable: the net figures equal the gross ones, never worse.
+  }
+  const netExemptTurnover = r2(exemptTurnover + notesNetted.exempt + notesNetted.nilRated + notesNetted.nonGst);
+  const netTotalTurnover = r2(
+    netExemptTurnover + taxable.taxableValue + notesNetted.taxable + zeroRated.taxableValue + notesNetted.zeroRated,
+  );
+
   return {
     period,
     taxable,
@@ -579,10 +609,18 @@ export async function getExemptTurnover(tenantId: string, query: SalesReportQuer
     nonGst,
     zeroRated,
     unclassified,
+    /** GROSS — the bills alone. Table 8, 3B and GSTR-9 net the notes off these themselves. */
     exemptTurnover,
     totalTurnover,
-    /** Rule 42's E/F. Zero-rated supplies count as taxable for this purpose. */
     exemptRatio: totalTurnover > 0 ? r2((exemptTurnover / totalTurnover) * 100) : 0,
+    /** The notes against each kind of supply this period (negative = reduction). */
+    notesNetted,
+    /** NET of notes — equals GSTR-1 Table 8 and GSTR-3B 3.1(c) + 3.1(e). Rule 42's E. */
+    netExemptTurnover,
+    /** NET of notes — Rule 42's F. Zero-rated supplies count as taxable for this purpose. */
+    netTotalTurnover,
+    /** Rule 42's E/F, on the net figures. */
+    netExemptRatio: netTotalTurnover > 0 ? r2((netExemptTurnover / netTotalTurnover) * 100) : 0,
     byDepartment: [...groupBy(rows, (l) => l.department)]
       .map(([department, v]) => ({
         department,

@@ -25,7 +25,7 @@ import { AppError } from '../../shared/appError';
 export type MergeablePayerKind = 'insurer' | 'tpa';
 
 /** Roles allowed to merge payers. Enforced at the route and again here. */
-export const PAYER_MERGE_ROLES = ['admin', 'super_admin'] as const;
+export const PAYER_MERGE_ROLES = ['admin', 'hospital_manager', 'super_admin'] as const;
 
 export function assertCanMergePayers(roles: readonly string[] | undefined): void {
   if (!roles?.some((role) => (PAYER_MERGE_ROLES as readonly string[]).includes(role))) {

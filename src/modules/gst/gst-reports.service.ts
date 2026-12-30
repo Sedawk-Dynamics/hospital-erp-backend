@@ -136,6 +136,10 @@ export async function getAdvancesReport(tenantId: string, query: AdvanceReportQu
 
     return {
       advanceId: rc.id,
+      /** The stay an admission deposit was taken for; null for a desk advance. */
+      admissionId: String(rc.transactionId ?? '').startsWith(DEPOSIT_RECEIPT_PREFIX)
+        ? String(rc.transactionId).slice(DEPOSIT_RECEIPT_PREFIX.length)
+        : null,
       voucherNumber: rc.voucherNumber,
       voucherType: rc.voucherType,
       date: rc.paymentDate,
@@ -190,6 +194,7 @@ export async function getAdvancesReport(tenantId: string, query: AdvanceReportQu
   return {
     period: { from: query.from ?? null, to: query.to ?? null },
     rows,
+    ledgerCheck: await depositLedgerCheck(tenantId, rows, from, to, query.patientId),
     summary: {
       count: rows.length,
       amountReceived: sum(rows, 'amount'),
@@ -223,4 +228,90 @@ export async function getAdvancesReport(tenantId: string, query: AdvanceReportQu
       unclassifiedCount: rows.filter((r) => r.unclassified).length,
     },
   };
+}
+
+/**
+ * Gap item 283: the register balance of each stay against the stay's deposit
+ * ledger — what Patient Home, the IP ledger and the final bill read. They are
+ * built from different rows, so a deposit that reached one and not the other
+ * (no receipt, a use not linked to its receipt) shows up here by name.
+ *
+ * A stay with deposit receipts outside the chosen dates cannot be compared from
+ * this page and is counted as such rather than reported as a difference.
+ */
+async function depositLedgerCheck(
+  tenantId: string,
+  rows: Array<{ admissionId: string | null; patientName: string | null; mrn: string | null; balance: number }>,
+  from: Date | undefined,
+  to: Date | undefined,
+  patientId?: string,
+) {
+  const byStay = new Map<string, { patientName: string | null; mrn: string | null; balance: number; receipts: number }>();
+  for (const r of rows) {
+    if (!r.admissionId) continue;
+    const cur = byStay.get(r.admissionId) ?? { patientName: r.patientName, mrn: r.mrn, balance: 0, receipts: 0 };
+    cur.balance = r2(cur.balance + r.balance);
+    cur.receipts += 1;
+    byStay.set(r.admissionId, cur);
+  }
+  try {
+    const billing = await import('../billing/billing.service');
+    const differences: Array<{
+      admissionId: string; patientName: string | null; mrn: string | null;
+      registerBalance: number; ledgerBalance: number; difference: number; reason: string;
+    }> = [];
+    let compared = 0;
+    let outsidePeriod = 0;
+    for (const [admissionId, stay] of byStay) {
+      const allReceipts = await prisma.payment.count({
+        where: { tenantId, status: 'completed', paymentType: 'advance', transactionId: `${DEPOSIT_RECEIPT_PREFIX}${admissionId}` },
+      });
+      if ((allReceipts ?? 0) > stay.receipts) {
+        outsidePeriod += 1;
+        continue;
+      }
+      compared += 1;
+      const ledger = await billing.getAdmissionAdvanceBalance(tenantId, admissionId);
+      const difference = r2(stay.balance - ledger.available);
+      if (Math.abs(difference) >= 0.01) {
+        differences.push({
+          admissionId, patientName: stay.patientName, mrn: stay.mrn,
+          registerBalance: stay.balance, ledgerBalance: ledger.available, difference,
+          reason: difference > 0
+            ? 'The register shows more held than the stay: a use of the deposit is not linked to its receipt.'
+            : 'The stay holds more than the register: deposit money with no receipt.',
+        });
+      }
+    }
+    // A deposit on a stay with no receipt at all never reaches the rows above.
+    const unreceipted = ((await prisma.admission.findMany({
+      where: {
+        tenantId,
+        depositAmount: { gt: 0 },
+        ...(patientId ? { patientId } : {}),
+        ...(from || to ? { admissionDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+      },
+      select: { id: true, depositAmount: true, patient: { select: { firstName: true, lastName: true, mrn: true } } },
+    })) ?? []).filter((a) => !byStay.has(a.id));
+    for (const a of unreceipted) {
+      const anyReceipt = await prisma.payment.count({
+        where: { tenantId, status: 'completed', paymentType: 'advance', transactionId: `${DEPOSIT_RECEIPT_PREFIX}${a.id}` },
+      });
+      if (anyReceipt) continue;
+      compared += 1;
+      differences.push({
+        admissionId: a.id,
+        patientName: a.patient ? fullName(a.patient) : null,
+        mrn: a.patient?.mrn ?? null,
+        registerBalance: 0,
+        ledgerBalance: r2(Number(a.depositAmount ?? 0)),
+        difference: r2(-Number(a.depositAmount ?? 0)),
+        reason: 'A deposit was recorded on the stay without a receipt, so it is missing from this register.',
+      });
+    }
+    return { compared, outsidePeriod, agrees: differences.length === 0, differences };
+  } catch {
+    // The register still stands on its own; only the cross-check is missing.
+    return null;
+  }
 }

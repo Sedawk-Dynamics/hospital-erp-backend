@@ -749,7 +749,7 @@ export function patientDoseAuditMetadata(prepared: PreparedPatientDose | null) {
   };
 }
 
-const NDPS_ADMIN_ROLES = new Set(['super_admin', 'admin', 'pharmacy_admin']);
+const NDPS_ADMIN_ROLES = new Set(['super_admin', 'admin', 'hospital_manager', 'pharmacy_admin']);
 
 export async function listPatientResiduals(
   tenantId: string,

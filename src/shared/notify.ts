@@ -102,13 +102,16 @@ export async function tenantOwnerUserIds(tenantId: string): Promise<string[]> {
  * how this went wrong the first time.
  */
 export async function usersWithRoles(tenantId: string, roleSlugs: string[]): Promise<string[]> {
+  // The Hospital Manager runs the hospital alongside the admin, so whatever is
+  // sent to the admin reaches them too, here once rather than at every caller.
+  const names = roleSlugs.includes('admin') ? [...new Set([...roleSlugs, 'hospital_manager'])] : roleSlugs;
   try {
     const [users, owners] = await Promise.all([
       prisma.user.findMany({
         where: {
           tenantId,
           isActive: true,
-          userRoles: { some: { role: { name: { in: roleSlugs } } } },
+          userRoles: { some: { role: { name: { in: names } } } },
         },
         select: { id: true },
       }),

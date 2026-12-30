@@ -20,8 +20,10 @@ import {
   listHospitalFormsQuerySchema,
   cloneTemplateSchema,
   archiveFormSchema,
+  setOtConsentFormSchema,
   createSubmissionSchema,
   listSubmissionsQuerySchema,
+  submissionsSummaryQuerySchema,
   submissionIdParam,
 } from './forms.validation';
 
@@ -87,6 +89,16 @@ formsRoutes.get(
   requirePermission('forms', 'read'),
   validate(listSubmissionsQuerySchema),
   controller.listSubmissions,
+);
+
+// Gap 036 — the forms report. Before `/submissions/:id` so `summary` is not
+// read as an id.
+formsRoutes.get(
+  '/submissions/summary',
+  authenticate,
+  requirePermission('forms', 'read'),
+  validate(submissionsSummaryQuerySchema),
+  controller.submissionsSummary,
 );
 
 formsRoutes.get(
@@ -156,6 +168,15 @@ formsRoutes.post(
   requirePermission('forms', 'update'),
   validate(hospitalFormIdParam),
   controller.discardHospitalFormDraft,
+);
+
+// Marks the one form doctors use for OT consent.
+formsRoutes.put(
+  '/:id/ot-consent',
+  authenticate,
+  requirePermission('forms', 'update'),
+  validate(setOtConsentFormSchema),
+  controller.setOtConsentForm,
 );
 
 formsRoutes.post(

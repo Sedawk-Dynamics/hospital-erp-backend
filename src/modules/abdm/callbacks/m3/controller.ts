@@ -22,7 +22,8 @@ export const onConsentRequestStatus=async(req:Request,res:Response,next:NextFunc
 
 export const onConsentRequestNotify=async(req:Request,res:Response,next:NextFunction)=>{
     try {
-        const result=await service.onConsentRequestNotify(req.body);
+        const requestId=req.headers['request-id'] as string | undefined;
+        const result=await service.onConsentRequestNotify(req.body,requestId);
         sendResponse({res,statusCode:200,message:"Consent notify callback received",data:result})
     } catch (error) {
         next(error)

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { prisma } from '../../../../src/config/database';
 import { AppError } from '../../../../src/shared/appError';
 import {
@@ -11,6 +11,8 @@ import {
   getPolicies,
   updatePolicy,
   createClaim,
+  updateClaim,
+  resubmitClaim,
   getClaims,
   getClaimById,
   applyBillSplit,
@@ -476,6 +478,73 @@ describe('Insurance Service', () => {
       await expect(
         createClaim(TENANT_ID, USER_ID, claimInput),
       ).rejects.toThrow('Bill not found');
+    });
+  });
+
+  // ADMIN-287 (decided 18 Dec 2026): a claim can never be higher than the bill.
+  describe('a claim cannot be higher than the bill (ADMIN-287)', () => {
+    const input = { policyId: 'policy-1', patientId: 'patient-1', billId: 'bill-1', claimAmount: 20000 };
+    // A refused create never uses the queued claim-number lookup; drop it so it cannot leak.
+    beforeEach(() => vi.mocked(prisma.insuranceClaim.findFirst).mockReset());
+    afterEach(() => vi.mocked(prisma.insuranceClaim.findFirst).mockReset());
+    const ready = (otherClaims: unknown[] = []) => {
+      vi.mocked(prisma.insurancePolicy.findFirst).mockResolvedValue(mockPolicy as any);
+      vi.mocked(prisma.patient.findFirst).mockResolvedValue(mockPatient as any);
+      vi.mocked(prisma.bill.findFirst).mockResolvedValue({ ...mockBill, status: 'pending' } as any);
+      vi.mocked(prisma.insuranceClaim.findMany).mockResolvedValue(otherClaims as any);
+      vi.mocked(prisma.insuranceClaim.findFirst).mockResolvedValueOnce(null);
+      vi.mocked(prisma.insuranceClaim.create).mockResolvedValue(mockClaim as any);
+    };
+
+    it('allows a claim equal to the bill', async () => {
+      ready();
+      await createClaim(TENANT_ID, USER_ID, { ...input, claimAmount: 25000 });
+      expect(prisma.insuranceClaim.create).toHaveBeenCalled();
+    });
+
+    it('refuses a claim higher than the bill, writing nothing', async () => {
+      ready();
+      const err = await createClaim(TENANT_ID, USER_ID, { ...input, claimAmount: 25000.01 }).catch((e) => e);
+      expect(err).toBeInstanceOf(AppError);
+      expect(err.code).toBe('CLAIM_ABOVE_BILL');
+      expect(err.message).toMatch(/more than bill BILL-001 \(₹25,000.00\)/);
+      expect(prisma.insuranceClaim.create).not.toHaveBeenCalled();
+    });
+
+    it('counts the other live claims on the same bill', async () => {
+      ready([{ claimNumber: 'CLM-PRIMARY', claimAmount: 20000 }]);
+      const err = await createClaim(TENANT_ID, USER_ID, { ...input, claimAmount: 6000 }).catch((e) => e);
+      expect(err.code).toBe('CLAIM_ABOVE_BILL');
+      expect(err.message).toMatch(/CLM-PRIMARY.*at most ₹5,000.00/);
+      // Rejected and void claims are left out of that count.
+      const where = vi.mocked(prisma.insuranceClaim.findMany).mock.calls[0][0]!.where as any;
+      expect(where.status.notIn).toEqual(expect.arrayContaining(['rejected', 'cancelled', 'resubmitted']));
+    });
+
+    it('measures a draft running bill by its lines when the header lags', async () => {
+      ready();
+      vi.mocked(prisma.bill.findFirst).mockResolvedValue({ ...mockBill, totalAmount: 0, status: 'draft' } as any);
+      vi.mocked(prisma.billItem.aggregate).mockResolvedValue({ _sum: { totalAmount: 30000 } } as any);
+      await createClaim(TENANT_ID, USER_ID, { ...input, claimAmount: 30000 });
+      expect(prisma.insuranceClaim.create).toHaveBeenCalled();
+    });
+
+    it('refuses raising a claim above the bill on edit, leaving out the claim itself', async () => {
+      vi.mocked(prisma.insuranceClaim.findFirst).mockResolvedValue({ ...mockClaim, status: 'submitted' } as any);
+      vi.mocked(prisma.bill.findFirst).mockResolvedValue({ ...mockBill, status: 'pending' } as any);
+      vi.mocked(prisma.insuranceClaim.findMany).mockResolvedValue([] as any);
+      await expect(updateClaim(TENANT_ID, 'claim-1', { claimAmount: 26000 } as any)).rejects.toThrow(/cannot be higher than the bill/);
+      expect(prisma.insuranceClaim.update).not.toHaveBeenCalled();
+      const where = vi.mocked(prisma.insuranceClaim.findMany).mock.calls[0][0]!.where as any;
+      expect(where.id).toEqual({ notIn: ['claim-1'] });
+    });
+
+    it('refuses a resubmission above the bill', async () => {
+      vi.mocked(prisma.insuranceClaim.findFirst).mockResolvedValue({ ...mockClaim, status: 'rejected', policyId: null } as any);
+      vi.mocked(prisma.bill.findFirst).mockResolvedValue({ ...mockBill, status: 'pending' } as any);
+      vi.mocked(prisma.insuranceClaim.findMany).mockResolvedValue([] as any);
+      await expect(resubmitClaim(TENANT_ID, 'claim-1', USER_ID, { claimAmount: 30000 } as any)).rejects.toThrow(/CLAIM_ABOVE_BILL|higher than the bill/);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 

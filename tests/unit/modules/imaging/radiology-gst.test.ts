@@ -87,6 +87,10 @@ describe('approving', () => {
       where: { id: 'a', tenantId: T, isCosmetic: false, gstRatePercent: 0 }, data: { gstTreatment: 'exempt', gstApproved: true },
     });
     expect(p.auditLog.create).toHaveBeenCalledTimes(1);
+    // Gap 279: the treatment moved from none to exempt, so the change log has it.
+    expect(p.gstItemRateChange.create.mock.calls.map((c: any[]) => c[0].data)).toEqual([
+      expect.objectContaining({ itemId: 'a', previousTreatment: null, newTreatment: 'exempt', reason: 'Approved as a diagnostic scan', changedBy: U }),
+    ]);
   });
 
   it('does not approve a row re-classified in the meantime', async () => {

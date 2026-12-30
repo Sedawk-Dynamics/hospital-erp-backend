@@ -1,7 +1,14 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedRequest } from '../../shared/types';
+import { AppError } from '../../shared/appError';
 import { sendResponse, sendPaginatedResponse } from '../../shared/apiResponse';
+import { canBillOt } from './ot-rules';
 import * as complianceService from './compliance.service';
+import * as otCalendarService from './ot-calendar.service';
+import * as otConsentService from './ot-consent.service';
+import * as otAnaesthesiaService from './ot-anaesthesia.service';
+import { bookEmergencyOt, findEmergencyRooms } from './ot-emergency.service';
+import { checkOtStart } from './ot-start.service';
 
 // ============================================================
 // Tickets
@@ -244,7 +251,7 @@ export async function getOTRequests(req: AuthenticatedRequest, res: Response, ne
 export async function getOTRequestById(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
     const tenantId = req.user!.tenantId;
-    const request = await complianceService.getOTRequestById(tenantId, req.params.id as string);
+    const request = await complianceService.getOTRequestById(tenantId, req.params.id as string, req.user!.userId);
     sendResponse({ res, message: 'OT request retrieved successfully', data: request });
   } catch (err) {
     next(err);
@@ -313,6 +320,10 @@ export async function updateOTRequest(req: AuthenticatedRequest, res: Response, 
   try {
     const tenantId = req.user!.tenantId;
     const userId = req.user!.userId;
+    const { billingAmount, billingStatus } = req.body;
+    if ((billingAmount !== undefined || billingStatus !== undefined) && !canBillOt(req.user!.roles)) {
+      throw AppError.forbidden('Only the front desk or hospital admin can set the surgery cost');
+    }
     const request = await complianceService.updateOTRequest(tenantId, req.params.id as string, userId, req.body);
     sendResponse({ res, message: 'OT request updated', data: request });
   } catch (err) {
@@ -368,6 +379,170 @@ export async function deleteOperatingTheater(req: AuthenticatedRequest, res: Res
   try {
     await complianceService.deleteOperatingTheater(req.user!.tenantId, req.user!.roles ?? [], req.params.id as string);
     sendResponse({ res, message: 'Operating theater deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// --- OT room calendar ---
+
+export async function getOtConsent(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await otConsentService.getOtConsent(req.user!.tenantId, req.params.id as string);
+    sendResponse({ res, message: 'OT consent', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function recordOtConsent(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await otConsentService.recordOtConsent(
+      req.user!.tenantId,
+      req.user!.userId,
+      req.params.id as string,
+      req.body,
+    );
+    sendResponse({ res, statusCode: 201, message: 'Consent saved', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listAnaesthesiaCases(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await otAnaesthesiaService.listAnaesthesiaCases(tenantId, userId);
+    sendResponse({ res, message: 'Anaesthesia cases', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAnaesthesiaCheck(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await otAnaesthesiaService.getAnaesthesiaCheck(tenantId, userId, req.params.id as string);
+    sendResponse({ res, message: 'Anaesthesia check', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getEmergencyOtRooms(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await findEmergencyRooms(tenantId, userId, req.query);
+    sendResponse({ res, message: 'OT rooms right now', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function bookEmergencyOtRoom(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await bookEmergencyOt(tenantId, userId, req.body);
+    sendResponse({ res, statusCode: 201, message: 'Emergency surgery booked', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getOtStartCheck(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await checkOtStart(tenantId, userId, req.params.id as string);
+    sendResponse({ res, message: 'Start check', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getAnaesthesiaReport(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await otAnaesthesiaService.getAnaesthesiaReport(tenantId, userId, req.params.id as string);
+    sendResponse({ res, message: 'Anaesthesia report', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function saveAnaesthesiaDraft(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await otAnaesthesiaService.saveAnaesthesiaDraft(tenantId, userId, req.params.id as string, req.body);
+    sendResponse({ res, message: 'Draft saved', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function submitAnaesthesiaCheck(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.user!;
+    const data = await otAnaesthesiaService.submitAnaesthesiaCheck(tenantId, userId, req.params.id as string, req.body);
+    sendResponse({ res, statusCode: 201, message: 'Anaesthesia check submitted', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getOtRoomCalendar(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await otCalendarService.getOtRoomCalendar(
+      req.user!.tenantId,
+      req.params.id as string,
+      req.query.from as string,
+      req.query.to as string,
+    );
+    sendResponse({ res, message: 'OT room calendar', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function setOtRoomHours(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await otCalendarService.setOtRoomHours(
+      req.user!.tenantId,
+      req.user!.userId,
+      req.user!.roles ?? [],
+      req.params.id as string,
+      req.body,
+    );
+    sendResponse({ res, message: 'OT room working hours saved', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createOtRoomBlock(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const data = await otCalendarService.createOtRoomBlock(
+      req.user!.tenantId,
+      req.user!.userId,
+      req.user!.roles ?? [],
+      req.params.id as string,
+      req.body,
+    );
+    sendResponse({ res, statusCode: 201, message: 'OT room time blocked', data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function removeOtRoomBlock(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    await otCalendarService.removeOtRoomBlock(
+      req.user!.tenantId,
+      req.user!.userId,
+      req.user!.roles ?? [],
+      req.params.id as string,
+      req.params.blockId as string,
+    );
+    sendResponse({ res, message: 'OT room time unblocked' });
   } catch (err) {
     next(err);
   }
