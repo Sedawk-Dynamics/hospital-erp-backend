@@ -326,8 +326,14 @@ export async function getGstr9Summary(tenantId: string, query: { financialYear?:
         amount: reversal.reversal.d2,
         source: 'B-3 Rule 42/43 Working, step D2',
       },
+      {
+        ref: '7H',
+        label: 'Other reversals — goods returned to suppliers, written off or expired',
+        amount: reversal.returnedCredit.total,
+        source: 'B-3 Rule 42/43 Working, step R (B-6 Returns & Write-offs)',
+      },
     ],
-    total: reversal.reversal.total,
+    total: r2(reversal.reversal.total + reversal.returnedCredit.total),
   };
 
   const table9 = {

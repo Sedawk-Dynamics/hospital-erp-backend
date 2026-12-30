@@ -190,3 +190,34 @@ describe('getGstr9Summary', () => {
     });
   });
 });
+
+// Goods returned to suppliers: the credit that went back is reversed in the
+// annual return too, so GSTR-9 agrees with the months.
+describe('GSTR-9 Table 7 — goods returned to suppliers', () => {
+  it('reverses the tax on a returned box in 7H, from the B-3 working', async () => {
+    (prisma.bill.findMany as any).mockResolvedValue([]);
+    (prisma.drugBatch.findMany as any).mockImplementation(async (args: any) =>
+      args?.where?.quantityInStock || args?.where?.id ? [] : [{
+        id: 'b1', batchNumber: 'B-1', invoiceNumber: 'SUP/001', invoiceDate: new Date('2026-09-05T00:00:00Z'),
+        createdAt: new Date('2026-09-06T00:00:00Z'), quantityReceived: 10, freeQuantity: 0, purchasePrice: 100,
+        purchaseDiscountPercent: 0, gstPercent: 12,
+        drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+        supplier: { id: 's1', name: 'Acme Pharma', gstNumber: '27AAPFU0939F1ZV' },
+      }]);
+    (prisma.drugReturn.findMany as any).mockResolvedValue([{
+      id: 'r1', createdAt: new Date('2026-09-20T00:00:00Z'), quantity: 1, reason: 'Damaged', status: 'processed',
+      creditNoteNumber: 'SUP/CN/91', creditAmount: 112, batchNumber: 'B-1', expiryDate: null,
+      inputGstPercent: 12, inputTaxableValue: 100, inputCgst: 6, inputSgst: 6, inputIgst: 0,
+      drug: { drugName: 'Paracetamol 500mg', hsnCode: '30049099' },
+      supplier: { id: 's1', name: 'Acme Pharma', gstNumber: '27AAPFU0939F1ZV', stateCode: '27' },
+      drugBatch: { purchasePrice: 100, purchaseDiscountPercent: 0, gstPercent: 12, invoiceNumber: 'SUP/001',
+        invoiceDate: null, itcEligibility: 'eligible', supplier: { gstNumber: '27AAPFU0939F1ZV' }, drug: null },
+    }]);
+    (prisma.drugStockWriteOff.findMany as any).mockResolvedValue([]);
+    (prisma.stockTransaction.findMany as any).mockResolvedValue([]);
+    const r = await getGstr9Summary(TENANT, { financialYear: '2026-27' } as never);
+    const t7 = (r as any).tables?.table7 ?? (r as any).table7;
+    expect(row(t7, '7H').amount).toBe(12);
+    expect(t7.total).toBe(12);
+  });
+});

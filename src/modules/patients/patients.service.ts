@@ -543,7 +543,8 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
 
   // Identity numbers in the one form they are stored and compared in.
   const abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : undefined;
-  const idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : undefined;
+  const idNumberIn = data.nationalId?.trim() ? data.nationalId : data.idProofNumber;
+  const idProofNumber = idNumberIn?.trim() ? normaliseIdNumber(idNumberIn) : undefined;
   const idProofType = idProofNumber ? data.idProofType : undefined;
 
   // Everything that can refuse the registration runs before anything is
@@ -1140,7 +1141,9 @@ export async function update(tenantId: string, id: string, data: UpdatePatientIn
   if (data.referredBy !== undefined) updateData.referredBy = data.referredBy;
   if (data.notes !== undefined) updateData.notes = data.notes;
   if (data.abhaNumber !== undefined) updateData.abhaNumber = data.abhaNumber?.trim() ? formatAbha(data.abhaNumber) : null;
-  if (data.nationalId !== undefined) updateData.idProofNumber = data.nationalId?.trim() ? normaliseIdNumber(data.nationalId) : null;
+  // The ID number arrives as nationalId (this app) or idProofNumber (other callers).
+  const idNumberIn = data.idProofNumber !== undefined ? data.idProofNumber : data.nationalId;
+  if (idNumberIn !== undefined) updateData.idProofNumber = idNumberIn?.trim() ? normaliseIdNumber(idNumberIn) : null;
   if (data.idProofType !== undefined) updateData.idProofType = data.idProofType;
   if (data.isActive !== undefined) updateData.isActive = data.isActive;
 

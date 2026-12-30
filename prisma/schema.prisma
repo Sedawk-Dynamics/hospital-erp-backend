@@ -1454,6 +1454,7 @@ model Tenant {
   labTestCatalog             LabTestCatalog[]
   labRangeProposals          LabRangeProposal[]
   labOrders                  LabOrder[]
+  partnerLabs                PartnerLab[]
   labAttachments             LabAttachment[]
   labUnitGroups              LabUnitGroup[]
   labUnits                   LabUnit[]
@@ -4284,6 +4285,7 @@ model LabTestCatalog {
   template       LabTestTemplate?   @relation(fields: [templateId], references: [id])
   loincRef       LoincMaster?       @relation(fields: [loincMasterId], references: [id])
   labOrderItems  LabOrderItem[]
+  partnerRates   PartnerLabTestRate[]
   rangeProposals LabRangeProposal[]
 
   @@index([tenantId, templateId])
@@ -4508,6 +4510,11 @@ model LabOrder {
   status                LabOrderStatus @default(ordered)
   isThirdParty          Boolean        @default(false) @map("is_third_party")
   thirdPartyLabName     String?        @map("third_party_lab_name") @db.VarChar(255)
+  /// Item 054: the partner lab the order was sent to. thirdPartyLabName keeps a
+  /// copy of its name so older outsourced orders (typed name only) still read.
+  partnerLabId          String?        @map("partner_lab_id")
+  outsourcedAt          DateTime?      @map("outsourced_at")
+  outsourcedBy          String?        @map("outsourced_by")
   notes                 String?
 
   completedExternallyAt DateTime? @map("completed_externally_at")
@@ -4525,6 +4532,7 @@ model LabOrder {
   acceptedByUser    User?           @relation("LabOrderAcceptor", fields: [acceptedBy], references: [id])
   paymentVerifier   User?           @relation("LabOrderPaymentVerifier", fields: [paymentVerifiedBy], references: [id])
   externalCompleter User?           @relation("LabOrderExternalCompleter", fields: [completedExternallyBy], references: [id])
+  partnerLab        PartnerLab?     @relation(fields: [partnerLabId], references: [id])
   labOrderItems     LabOrderItem[]
   labSamples        LabSample[]
   labResults        LabResult[]
@@ -4539,6 +4547,10 @@ model LabOrderItem {
   labOrderId String             @map("lab_order_id")
   testId     String             @map("test_id")
   status     LabOrderItemStatus @default(pending)
+  /// Item 054: what the partner lab charges for this test, copied from the
+  /// agreed rate when the order is sent out, so a later rate change cannot
+  /// rewrite what an earlier month's statement owed.
+  partnerCost Decimal?          @map("partner_cost") @db.Decimal(12, 2)
   createdAt  DateTime           @default(now()) @map("created_at")
 
   labOrder   LabOrder       @relation(fields: [labOrderId], references: [id])
@@ -4546,6 +4558,79 @@ model LabOrderItem {
   labResults LabResult[]
 
   @@map("lab_order_items")
+}
+
+/// Item 054: an outside lab the hospital sends tests to. Deactivated, never
+/// deleted, so past statements keep their partner.
+model PartnerLab {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  name          String   @db.VarChar(255)
+  contactPerson String?  @map("contact_person") @db.VarChar(255)
+  phone         String?  @db.VarChar(20)
+  email         String?  @db.VarChar(255)
+  address       String?  @db.VarChar(500)
+  notes         String?
+  isActive      Boolean  @default(true) @map("is_active")
+  createdBy     String?  @map("created_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  tenant    Tenant               @relation(fields: [tenantId], references: [id])
+  rates     PartnerLabTestRate[]
+  payments  PartnerLabPayment[]
+  labOrders LabOrder[]
+
+  @@unique([tenantId, name])
+  @@map("partner_labs")
+}
+
+/// Item 054: the agreed price a partner lab charges the hospital for one test.
+model PartnerLabTestRate {
+  id           String   @id @default(uuid())
+  tenantId     String   @map("tenant_id")
+  partnerLabId String   @map("partner_lab_id")
+  testId       String   @map("test_id")
+  price        Decimal  @db.Decimal(12, 2)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdBy    String?  @map("created_by")
+  updatedBy    String?  @map("updated_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
+
+  partnerLab PartnerLab     @relation(fields: [partnerLabId], references: [id])
+  test       LabTestCatalog @relation(fields: [testId], references: [id])
+
+  @@unique([partnerLabId, testId])
+  @@index([tenantId])
+  @@map("partner_lab_test_rates")
+}
+
+/// Item 054: money paid to a partner lab against one month's statement.
+/// Voided (with a reason), never deleted.
+model PartnerLabPayment {
+  id           String    @id @default(uuid())
+  tenantId     String    @map("tenant_id")
+  partnerLabId String    @map("partner_lab_id")
+  /// The statement month this pays, "YYYY-MM".
+  periodMonth  String    @map("period_month") @db.VarChar(7)
+  amount       Decimal   @db.Decimal(12, 2)
+  paidOn       DateTime  @map("paid_on")
+  /// cash | bank_transfer | upi | cheque | other
+  mode         String    @db.VarChar(30)
+  reference    String?   @db.VarChar(100)
+  notes        String?
+  isVoided     Boolean   @default(false) @map("is_voided")
+  voidReason   String?   @map("void_reason")
+  voidedBy     String?   @map("voided_by")
+  voidedAt     DateTime? @map("voided_at")
+  createdBy    String?   @map("created_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  partnerLab PartnerLab @relation(fields: [partnerLabId], references: [id])
+
+  @@index([tenantId, periodMonth])
+  @@map("partner_lab_payments")
 }
 
 model LabSample {

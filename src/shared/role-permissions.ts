@@ -263,6 +263,8 @@ export function getRolePermissions(): Record<string, PermissionDef[]> {
     lab_supervisor: [
       { module: 'lab_orders', action: 'read' }, { module: 'lab_orders', action: 'create' }, { module: 'lab_orders', action: 'update' }, { module: 'lab_orders', action: 'approve' },
       { module: 'lab_reports', action: 'read' }, { module: 'lab_reports', action: 'create' }, { module: 'lab_reports', action: 'update' }, { module: 'lab_reports', action: 'approve' },
+      // Item 054: download the report cards and the partner-lab statement.
+      { module: 'lab_reports', action: 'export' },
       { module: 'patients', action: 'read' },
       { module: 'visits', action: 'read' },
       { module: 'users', action: 'read' },

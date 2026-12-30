@@ -61,15 +61,15 @@ const registrationInsuranceSchema = z
  * no type) is only length-checked by the field itself.
  */
 function checkIdentityNumbers(
-  body: { idProofType?: string | null; nationalId?: string | null; abhaNumber?: string | null },
+  body: { idProofType?: string | null; nationalId?: string | null; idProofNumber?: string | null; abhaNumber?: string | null },
   ctx: z.RefinementCtx,
 ) {
   if (body.idProofType) {
     const problem = idNumberProblem(
       body.idProofType as (typeof ID_PROOF_TYPES)[number],
-      normaliseIdNumber(body.nationalId ?? ''),
+      normaliseIdNumber(body.nationalId ?? body.idProofNumber ?? ''),
     );
-    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem, path: ['nationalId'] });
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem, path: [body.idProofNumber && !body.nationalId ? 'idProofNumber' : 'nationalId'] });
   }
   if (body.abhaNumber) {
     const problem = abhaProblem(body.abhaNumber);
@@ -109,13 +109,17 @@ export const createPatientSchema = z.object({
     referredBy: z.string().max(200).optional(),
     notes: z.string().max(2000).optional(),
     abhaNumber: z.string().max(20).optional(),
+    consent: registrationConsentSchema.optional(),
+    insurance: registrationInsuranceSchema.optional(),
+    // Older/other callers: the ID number under this name, and the two consent ticks.
+    idProofNumber: z.string().max(100).optional(),
+    consentTreatment: z.boolean().optional(),
+    consentDataSharing: z.boolean().optional(),
     abhaAddress: z.string().max(100).optional(),
     // ABHA enrollment consent recorded in the Link-ABHA flow (ABDM v1.4).
     abhaConsent: z
       .object({ version: z.string().max(10), agreedAt: z.string() })
       .optional(),
-    consent: registrationConsentSchema.optional(),
-    insurance: registrationInsuranceSchema.optional(),
     // Link this profile to an account-holder User. If omitted the patient is standalone.
     userId: z.string().uuid('Invalid user ID').optional(),
     // Relationship of this patient profile to the account-holder user.
@@ -167,6 +171,7 @@ export const updatePatientSchema = z.object({
     referredBy: z.string().max(200).optional().nullable(),
     notes: z.string().max(2000).optional().nullable(),
     abhaNumber: z.string().max(20).optional().nullable(),
+    idProofNumber: z.string().max(100).optional().nullable(),
     isActive: z.boolean().optional(),
   }).superRefine(checkIdentityNumbers),
   params: z.object({
