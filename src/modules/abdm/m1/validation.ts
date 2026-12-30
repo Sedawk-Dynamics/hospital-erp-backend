@@ -72,6 +72,20 @@ export const loginAbhaNumberSchema = z.object({
   })
 })
 
+// Login with ABHA address — step 1: search the address for its allowed auth methods
+export const fetchAuthMethodsSchema = z.object({
+  body: z.object({
+    abhaAddress: z.string().min(1, 'ABHA address is required'),
+  })
+})
+
+// Login with an Aadhaar number — step 1: send OTP to the Aadhaar-linked mobile
+export const loginAadharNumberSchema = z.object({
+  body: z.object({
+    aadharNumber: z.string().regex(/^\d{12}$/, 'Aadhaar number must be 12 digits'),
+  })
+})
+
 export type sendAadharOtpType=z.infer<typeof sendAadhaarOtpSchema>['body'];
 export type verifyAadharOtpType=z.infer<typeof verifyAadhaarOtpSchema>['body'];
 export type sendMobileOtpType=z.infer<typeof sendMobileOtpSchema>['body'];
@@ -81,6 +95,8 @@ export type loginMobileOtpType=z.infer<typeof loginMobileOtpSchema>['body'];
 export type verifyLoginMobileOtpType=z.infer<typeof verifyLoginMobileOtpSchema>['body'];
 export type selectAbhaType=z.infer<typeof selectAbhaSchema>['body'];
 export type loginAbhaNumberType=z.infer<typeof loginAbhaNumberSchema>['body'];
+export type fetchAuthMethodsType=z.infer<typeof fetchAuthMethodsSchema>['body'];
+export type loginAadharNumberType=z.infer<typeof loginAadharNumberSchema>['body'];
 
 
 
