@@ -728,14 +728,13 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
     referredBy: data.referredBy,
     notes: data.notes,
     abhaNumber: storeAbha ? abhaNumber : undefined,
+    abhaAddress: data.abhaAddress?.trim() || undefined,
+    ...(data.abhaAddress?.trim() ? { abhaLinked: true, abhaLinkedAt: new Date() } : {}),
     idProofType,
     idProofNumber,
     isActive: true,
   };
 
-  // The patient, their consent and their insurance card are one registration:
-  // all saved or none, so a bad policy cannot leave a patient without the
-  // consent the desk just recorded.
   const patient = await prisma.$transaction(async (tx) => {
     const row = platformSelf
       ? await tx.patient.update({ where: { id: platformSelf.id }, data: { tenantId, mrn, ...details } })
@@ -752,6 +751,20 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
           description: consentDescription(data.consent),
           status: 'given',
           givenAt: new Date(),
+        },
+      });
+    }
+
+    // ABHA enrollment consent recorded in the Link-ABHA flow (ABDM v1.4).
+    if (data.abhaConsent) {
+      await tx.patientConsent.create({
+        data: {
+          patientId: row.id,
+          consentType: 'abha_consent',
+          title: 'ABHA Enrollment Consent',
+          version: data.abhaConsent.version,
+          status: 'given',
+          givenAt: new Date(data.abhaConsent.agreedAt),
         },
       });
     }
@@ -775,36 +788,6 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
 
     return row;
   });
-
-  // Record consents captured at registration — one row per ticked consent.
-  const consentRows: {
-    patientId: string;
-    consentType: 'treatment' | 'data_sharing';
-    title: string;
-    status: 'given';
-    givenAt: Date;
-  }[] = [];
-  if (data.consentTreatment) {
-    consentRows.push({
-      patientId: patient.id,
-      consentType: 'treatment',
-      title: 'Consent to Treatment',
-      status: 'given',
-      givenAt: new Date(),
-    });
-  }
-  if (data.consentDataSharing) {
-    consentRows.push({
-      patientId: patient.id,
-      consentType: 'data_sharing',
-      title: 'Consent to Data Sharing / ABHA',
-      status: 'given',
-      givenAt: new Date(),
-    });
-  }
-  if (consentRows.length > 0) {
-    await prisma.patientConsent.createMany({ data: consentRows as any });
-  }
 
   logger.info(
     { tenantId, patientId: patient.id, mrn, userId: data.userId, relationship },
@@ -1023,6 +1006,8 @@ export async function findAll(tenantId: string, query: SearchPatientsQuery) {
     bloodGroup: true,
     phone: true,
     email: true,
+    abhaNumber: true,
+    abhaAddress: true,
     city: true,
     photoUrl: true,
     isActive: true,

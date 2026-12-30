@@ -1,13 +1,8 @@
-// NRCeS Discharge Summary document bundle builder.
-// Structure/sections/section-codes are taken from the abdm-docs DischargeSummary
-// example. Pure function: map your DB rows -> these inputs, then call build.
-// Clinical codes are text-now / code-ready: pass snomedCode to emit coding[].
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
 const SNOMED = "http://snomed.info/sct";
 
-// ---- inputs (dynamic) ----
 type Coded = { text: string; snomedCode?: string; display?: string };
 
 export type DischargeSummaryInput = {
@@ -59,9 +54,6 @@ const section = (title: string, code: string, display: string, refs: string[]) =
     code: { coding: [{ system: SNOMED, code, display }] },
     entry: refs.map((r) => ({ reference: r })),
 });
-
-
-
 
 
 

@@ -1,7 +1,3 @@
-// NRCeS Invoice document bundle builder.
-// Pure function: map your DB rows -> these inputs, then call build.
-// Each line item -> one ChargeItem (+ its Medication/product) + priceComponents
-// on the Invoice.lineItem. Totals are passed in (caller computes).
 import { randomUUID } from "node:crypto";
 
 const NRCES = "https://nrces.in/ndhm/fhir/r4/StructureDefinition";
@@ -9,7 +5,6 @@ const SNOMED = "http://snomed.info/sct";
 const BILLING = "https://nrces.in/ndhm/fhir/r4/CodeSystem/ndhm-billing-codes";
 const PRICECOMP = "https://nrces.in/ndhm/fhir/r4/CodeSystem/ndhm-price-components";
 
-// ---- inputs (dynamic) ----
 export type InvoiceInput = {
     bundleIdentifierSystem?: string;            // default http://hip.in
     date?: string;                              // ISO; default now
@@ -73,8 +68,6 @@ export function buildInvoiceBundle(input: InvoiceInput) {
     const pracId = randomUUID();
     const invId = randomUUID();
 
-    // Build one ChargeItem + one Medication per line item, and the matching
-    // Invoice.lineItem (priceComponents from whichever amounts are present).
     const chargeItems: { fullUrl: string; resource: Record<string, unknown> }[] = [];
     const medications: { fullUrl: string; resource: Record<string, unknown> }[] = [];
     const invoiceLineItems: Record<string, unknown>[] = [];

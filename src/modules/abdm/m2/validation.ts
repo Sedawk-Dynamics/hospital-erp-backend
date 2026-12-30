@@ -36,7 +36,7 @@ export const linkCarecontextSchema = z.object({
             count: z.number(),
         })).min(1),
         hipId: z.string(),                     // → X-HIP-ID
-        linkToken: z.string(),                 // → X-LINK-TOKEN (from on-generate-token)
+        linkToken: z.string().optional(),      // looked up server-side from abdm_hip_link_token
     }).refine(d => d.abhaNumber !== undefined || !!d.abhaAddress, {
         message: 'Either abhaNumber or abhaAddress is required',
     }),
@@ -61,7 +61,9 @@ export const linkContextSmsNotifySchema=z.object({
     body:z.object({
         phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'),
         hipId:z.string(),
-        hipName:z.string()
+        hipName:z.string(),
+        abhaAddress: z.string().optional(),            // to match the linked care-context row
+        careContextReference: z.string().optional(),  // the care context this SMS is about
     })
 })
 
