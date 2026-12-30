@@ -58,8 +58,10 @@ export const verifyLoginMobileOtpSchema = z.object({
 export const selectAbhaSchema = z.object({
   body: z.object({
     abhaNumber: z.string().min(1, 'ABHA number is required'),
+    abhaAddress: z.string().min(1, 'ABHA address is required'),
     txnId: z.string().min(1, 'txnId is required'),
     tToken: z.string().min(1, 'T-token is required'),
+    patientId: z.string().optional(), // which patient to link the ABHA to
   })
 })
 

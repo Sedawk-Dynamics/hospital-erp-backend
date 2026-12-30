@@ -133,7 +133,7 @@ m1Routes.post('/abha/login/request/aadhar-otp',
 m1Routes.post('/abha/login/verify/aadhar-otp',
   authenticate,
   requirePermission('patients','create'),
-  validate(selectAbhaSchema),
+  validate(verifyLoginMobileOtpSchema),
   controller.veriyAbhaNumber
 )
 
@@ -149,7 +149,7 @@ m1Routes.post('/abha/login/request/mobile-otp',
 m1Routes.post('/abha/login/verify/mobile-otp',
   authenticate,
   requirePermission('patients','create'),
-  validate(selectAbhaSchema),
+  validate(verifyLoginMobileOtpSchema),
   controller.veriyAbhaNumberMobile
 )
 

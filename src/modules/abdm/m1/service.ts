@@ -195,7 +195,7 @@ export const loginWithMobileNumber=async(data:loginMobileOtpType)=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/request/otp`,
+      url:`/abha/api/v3/profile/login/request/otp`,
       headers:{
         "REQUEST-ID":requestId
       },
@@ -218,7 +218,7 @@ export const verifyMobilePhoneOtp=async(data:verifyLoginMobileOtpType)=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/verify`,
+      url:`/abha/api/v3/profile/login/verify`,
       headers:{
         "REQUEST-ID":requestId
       },
@@ -248,7 +248,7 @@ export const selectAbha=async(data:selectAbhaType)=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/verify/user`,
+      url:`/abha/api/v3/profile/login/verify/user`,
       headers:{
         "T-token":`Bearer ${data.tToken}`,
       },
@@ -257,6 +257,20 @@ export const selectAbha=async(data:selectAbhaType)=>{
         txnId:data.txnId,
       }
     })
+
+    // ABDM verify/user returns only tokens; the address comes from the chosen account (sent by the client).
+    if (data.patientId) {
+      await prisma.patient.update({
+        where: { id: data.patientId },
+        data: {
+          abhaNumber: data.abhaNumber,
+          abhaAddress: data.abhaAddress,
+          abhaLinked: true,
+          abhaLinkedAt: new Date(),
+        },
+      });
+    }
+
     return res;
   } catch (error) {
     throw toAbdmError(error)
@@ -270,14 +284,14 @@ export const loginAbhaNumber=async(data:loginAbhaNumberType)=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/request/otp`,
+      url:`/abha/api/v3/profile/login/request/otp`,
       headers:{
         "REQUEST-ID":requestId
       },
       data:{
         scope:["abha-login","aadhaar-verify"],
         loginHint:"abha-number",
-        loginId:await encrypt(data.abhaNumber.replace(/-/g,"")),
+        loginId:await encrypt(data.abhaNumber),
         otpSystem:"aadhaar"
       }
     })
@@ -296,7 +310,7 @@ export const veriyAbhaNumber=async(data:{otp:string; txnId:string})=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/verify`,
+      url:`/abha/api/v3/profile/login/verify`,
       headers:{
         "REQUEST-ID":requestId
       },
@@ -325,14 +339,14 @@ export const loginAbhaNumberMobile=async(data:loginAbhaNumberType)=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/request/otp`,
+      url:`/abha/api/v3/profile/login/request/otp`,
       headers:{
         "REQUEST-ID":requestId
       },
       data:{
         scope:["abha-login","mobile-verify"],
         loginHint:"abha-number",
-        loginId:await encrypt(data.abhaNumber.replace(/-/g,"")),
+        loginId:await encrypt(data.abhaNumber),
         otpSystem:"abdm"
       }
     })
@@ -351,7 +365,7 @@ export const veriyAbhaNumberMobile=async(data:{otp:string; txnId:string})=>{
   try {
     const res=await abdmRequest({
       method:"POST",
-      url:`${abdmConfig.abhaUrl}/abha/api/v3/profile/login/verify`,
+      url:`/abha/api/v3/profile/login/verify`,
       headers:{
         "REQUEST-ID":requestId
       },
