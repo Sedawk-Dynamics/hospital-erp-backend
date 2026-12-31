@@ -184,7 +184,7 @@ patientRoutes.post(
   controller.mergeTemporary,
 );
 
-// Gap 031: merge two registered records of one patient. Only a Hospital Admin:
+// Gap 031: merge two registered records of one patient. Only a Hospital Admin or MRD (item 025):
 // a merge moves a person's whole record and cannot be undone from the screen.
 patientRoutes.get(
   '/:id/possible-duplicates',

@@ -19,7 +19,14 @@ import { AppError } from './appError';
 //   - If Redis is down every step throws: codes fail closed.
 // ---------------------------------------------------------------------------
 
-export type OtpPurpose = 'patient-login' | 'patient-signup' | 'patient-auth' | 'pin-setup' | 'phone-change';
+export type OtpPurpose =
+  | 'patient-login'
+  | 'patient-signup'
+  | 'patient-auth'
+  | 'pin-setup'
+  | 'phone-change'
+  // Item 025: a patient registering themselves from the hospital's QR code.
+  | 'patient-self-register';
 
 /**
  * The one code every patient uses (decision of 1 Dec 2026, which brings back
@@ -33,6 +40,7 @@ const FIXED_CODE_PURPOSES: ReadonlySet<OtpPurpose> = new Set<OtpPurpose>([
   'patient-signup',
   'patient-auth',
   'pin-setup',
+  'patient-self-register',
 ]);
 export const usesFixedCode = (purpose: OtpPurpose): boolean => FIXED_CODE_PURPOSES.has(purpose);
 

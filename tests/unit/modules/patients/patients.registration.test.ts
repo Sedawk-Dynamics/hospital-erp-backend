@@ -131,6 +131,71 @@ describe('patient registration — identity, consent, insurance, audit', () => {
     });
   });
 
+  describe('phone number (#025)', () => {
+    it('shows the desk who already has the number here instead of a bare 409', async () => {
+      vi.mocked(prisma.$queryRaw).mockImplementation(((strings: TemplateStringsArray) => {
+        const sql = Array.from(strings).join(' ');
+        if (sql.includes('SELECT id, user_id, mrn') && sql.includes('regexp_replace')) {
+          return Promise.resolve([matchRow({ phone: '9876543210' })]);
+        }
+        return Promise.resolve([]);
+      }) as never);
+
+      const err = await conflictOf(patientsService.create(TENANT, { ...base, phone: '+91 98765 43210' }));
+
+      expect(err.statusCode).toBe(409);
+      expect(err.code).toBe('DUPLICATE_PATIENT');
+      expect(err.details).toMatchObject({ matchedOn: 'phone', canRegisterAnyway: false, patient: { id: 'p-old', mrn: 'MRN-OLD-7' } });
+      expect(err.message).toContain('MRN-OLD-7');
+      expect(prisma.patient.create).not.toHaveBeenCalled();
+    });
+
+    it('finds the account holder however the number was typed', async () => {
+      vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'owner', tenant: { slug: '__platform__' } }] as never);
+
+      await patientsService.create(TENANT, { ...base, phone: '+91 98765-43210' });
+
+      const where = vi.mocked(prisma.user.findMany).mock.calls[0]![0]!.where as Record<string, unknown>;
+      expect(where.phone).toEqual({ endsWith: '9876543210' });
+      // The existing owner is used; no second account is minted for the number.
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    // The family on that number already has a patient here.
+    const stageFamilyHere = () => {
+      vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'owner', tenant: { slug: '__platform__' } }] as never);
+      vi.mocked(prisma.$queryRaw).mockImplementation(((strings: TemplateStringsArray) => {
+        const sql = Array.from(strings).join(' ');
+        if (sql.includes('user_id =') && sql.includes('is_self DESC')) {
+          return Promise.resolve([matchRow({ user_id: 'owner', phone: '9876543210' })]);
+        }
+        return Promise.resolve([]);
+      }) as never);
+    };
+
+    it('does not add a new person to a family on file here without the desk saying so', async () => {
+      stageFamilyHere();
+
+      const err = await conflictOf(patientsService.create(TENANT, { ...base, firstName: 'Sunita', phone: '+91 98765 43210' }));
+
+      expect(err.code).toBe('DUPLICATE_PATIENT');
+      expect(err.details).toMatchObject({ matchedOn: 'phone', canRegisterAnyway: true, patient: { id: 'p-old', mrn: 'MRN-OLD-7' } });
+      expect(prisma.patient.create).not.toHaveBeenCalled();
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
+
+    it('adds them once the desk confirms, or when the account is chosen', async () => {
+      stageFamilyHere();
+      await patientsService.create(TENANT, { ...base, firstName: 'Sunita', phone: '+91 98765 43210', allowDuplicate: true });
+      expect(prisma.patient.create).toHaveBeenCalledTimes(1);
+
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: 'owner' } as never);
+      await patientsService.create(TENANT, { ...base, firstName: 'Sunita', phone: '+91 98765 43210', userId: 'owner', relationship: 'spouse' });
+      expect(prisma.patient.create).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(prisma.patient.create).mock.calls[1][0].data).toMatchObject({ userId: 'owner', relationship: 'spouse' });
+    });
+  });
+
   describe('ID proof', () => {
     it('refuses an Aadhaar already on a patient here, even with "register anyway"', async () => {
       stageIdentityQueries({ idProof: [matchRow()] });

@@ -29,8 +29,11 @@ import { similarNamePatientIds } from './patients.fuzzy';
 import { lastVisitByPatient } from './patients.search-support';
 import { PATIENT_REPOINT_DELEGATES, reconcileOpenEncounters } from './patients.temporary.service';
 
-/** Only a Hospital Admin merges patients: it moves a person's whole record. */
-export const MERGE_ROLES = ['super_admin', 'admin', 'hospital_manager'] as const;
+/**
+ * Only a Hospital Admin or Medical Records merges patients: it moves a
+ * person's whole record. Item 025 added MRD (`mrd_staff`).
+ */
+export const MERGE_ROLES = ['super_admin', 'admin', 'hospital_manager', 'mrd_staff'] as const;
 
 export type Side = 'keep' | 'merge';
 

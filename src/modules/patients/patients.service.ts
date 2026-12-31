@@ -10,6 +10,7 @@ import {
   AUTO_ACCOUNT_EMAIL_DOMAIN,
   normalizeAccountPhone,
   phoneLast10,
+  phoneMatchFilter,
   placeholderAccountEmail,
 } from '../../shared/account-holder';
 import type {
@@ -140,8 +141,9 @@ export async function findAccountHolderByPhone(phone?: string | null): Promise<s
   const normalized = normalizeAccountPhone(phone);
   if (!normalized) return null;
 
+  // Last-10-digit match (#025): "+91 98…" and "98…" are one number.
   const candidates = await prisma.user.findMany({
-    where: { phone: { in: [normalized, phone] }, isActive: true },
+    where: { phone: phoneMatchFilter(normalized), isActive: true },
     select: { id: true, tenant: { select: { slug: true } } },
     orderBy: { createdAt: 'asc' },
   });
@@ -160,10 +162,12 @@ async function resolveOrCreateAccountHolder(input: {
   const normalized = normalizeAccountPhone(input.phone);
   if (!normalized) throw AppError.badRequest('A phone number is required to register a patient');
 
-  // Match an existing account holder by number (normalised or raw). Prefer the
-  // platform-tenant copy — that is the one a patient can actually log into.
+  // Match an existing account holder by number, on its last 10 digits so a
+  // number typed with +91 or a leading 0 still finds its owner instead of
+  // minting a second account for it (#025). Prefer the platform-tenant copy —
+  // that is the one a patient can actually log into.
   const candidates = await prisma.user.findMany({
-    where: { phone: { in: [normalized, input.phone] }, isActive: true },
+    where: { phone: phoneMatchFilter(normalized), isActive: true },
     select: { id: true, tenant: { select: { slug: true } } },
     orderBy: { createdAt: 'asc' },
   });
@@ -302,7 +306,7 @@ function isSamePerson(row: PhoneMatchRow, data: CreatePatientInput): boolean {
 }
 
 /** What a duplicate-registration conflict carries back to the desk. */
-type DuplicateBasis = 'name_dob' | 'abha' | 'id_proof' | 'similar_name';
+type DuplicateBasis = 'name_dob' | 'abha' | 'id_proof' | 'similar_name' | 'phone';
 
 /**
  * Gap 031: a possible duplicate the exact checks cannot see — the same date of
@@ -549,15 +553,41 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
 
   // Everything that can refuse the registration runs before anything is
   // written — including the account holder the phone number would create.
+  // The account the phone number already belongs to, when the caller did not
+  // say which account to use.
+  const phoneHolderId = data.userId ? null : await findAccountHolderByPhone(data.phone);
   const { storeAbha } = await assertNoIdentityClash(tenantId, {
     abhaNumber,
     idProofType,
     idProofNumber,
-    holderId: data.userId ?? (await findAccountHolderByPhone(data.phone)),
+    holderId: data.userId ?? phoneHolderId,
     provisioning: !!opts.provisioning,
     allowDuplicate: !!data.allowDuplicate,
   });
   if (data.insurance) await assertInsuranceUsable(tenantId, data.insurance);
+
+  // Item 025: a number already on file here is a question, not a silent new
+  // family member. Without an account chosen (the desk form sends one once the
+  // relationship is picked and "This is a different person" is ticked), a
+  // registration on that number is refused with the patient already holding
+  // it. "Register anyway" (allowDuplicate) adds the person to that family, as
+  // before. Nothing has been written yet.
+  if (phoneHolderId && !data.allowDuplicate && !opts.provisioning) {
+    const family = await prisma.$queryRaw<PhoneMatchRow[]>`
+      SELECT id, user_id, mrn, first_name, last_name, date_of_birth, gender, phone FROM patients
+      WHERE tenant_id = ${tenantId} AND user_id = ${phoneHolderId}
+      ORDER BY is_self DESC, created_at
+      LIMIT 1
+    `;
+    if (family.length > 0) {
+      throw duplicatePatientError(
+        `This phone number is already on ${rowName(family[0])}'s file (${family[0].mrn}) at this hospital. If this is the same person, use their record. If it is a family member, register them on that account.`,
+        family[0],
+        'phone',
+        true,
+      );
+    }
+  }
   // Phone-driven account holder: resolve or auto-create unless the caller has
   // already pinned an explicit account (e.g. portal family-profile creation).
   if (!data.userId && data.phone) {
@@ -624,21 +654,31 @@ export async function create(tenantId: string, data: CreatePatientInput, opts: C
     // desk reuses — and an unordered LIMIT then decides, arbitrarily, which
     // ones get checked at all.
     const clash = data.userId
-      ? await prisma.$queryRaw<{ id: string }[]>`
-          SELECT id FROM patients
+      ? await prisma.$queryRaw<PhoneMatchRow[]>`
+          SELECT id, user_id, mrn, first_name, last_name, date_of_birth, gender, phone FROM patients
           WHERE tenant_id = ${tenantId}
             AND right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = ${last10}
             AND (user_id IS NULL OR user_id <> ${data.userId})
+          ORDER BY created_at
           LIMIT 1
         `
-      : await prisma.$queryRaw<{ id: string }[]>`
-          SELECT id FROM patients
+      : await prisma.$queryRaw<PhoneMatchRow[]>`
+          SELECT id, user_id, mrn, first_name, last_name, date_of_birth, gender, phone FROM patients
           WHERE tenant_id = ${tenantId}
             AND right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = ${last10}
+          ORDER BY created_at
           LIMIT 1
         `;
     if (clash.length) {
-      throw AppError.conflict('A patient with this phone number already exists');
+      // #025: the matched record travels with the refusal, so the desk is shown
+      // who already has this number and can open them, instead of a bare 409.
+      // Registering "anyway" is not offered: the number would still clash.
+      throw duplicatePatientError(
+        `This phone number is already on ${rowName(clash[0])}'s file (${clash[0].mrn}) at this hospital. Open that patient, or add this person to their account as a family member.`,
+        clash[0],
+        'phone',
+        false,
+      );
     }
     // Whatever is left belongs to this account holder's own family, who may
     // legitimately share the number — a mother booked on her son's phone. What

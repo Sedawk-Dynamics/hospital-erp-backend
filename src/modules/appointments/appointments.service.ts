@@ -6,6 +6,7 @@ import { assertTaxedServicesHaveSac } from '../billing/billing.gst-checks';
 const CONSULTATION_SAC = '999312';
 import { logger } from '../../config/logger';
 import { AppError } from '../../shared/appError';
+import { issueToken, syncWithAppointment } from './queue.service';
 import { assertWeeklyFree, assertDatesFree, assertBackToWeeklyFree } from './schedule-clash';
 import { getPaginationParams } from '../../shared/pagination';
 import {
@@ -1868,6 +1869,10 @@ export async function updateAppointmentStatus(
     }
   }
 
+  // Item 024: the queue token follows the appointment (check-in gives one,
+  // starting / completing / cancelling moves it). Never fails the change.
+  await syncWithAppointment(tenantId, id, newStatus, userId);
+
   logger.info(
     { tenantId, appointmentId: id, from: currentStatus, to: newStatus },
     'Appointment status updated',
@@ -2644,68 +2649,12 @@ export async function frontdeskCheckout(
 
 
 /**
- * Generate a queue token for an appointment (auto-incrementing daily number).
+ * Give an appointment its queue token (walk-in screen, front-desk register).
+ * Item 024: numbers come from a per-doctor daily counter, so two desks never
+ * hand out the same one, and asking again returns the token already given.
  */
-export async function generateQueueToken(tenantId: string, appointmentId: string) {
-  const appointment = await prisma.appointment.findFirst({
-    where: { id: appointmentId, tenantId },
-    include: { doctor: true },
-  });
-
-  if (!appointment) {
-    throw AppError.notFound('Appointment not found');
-  }
-
-  // Check if token already exists
-  const existingToken = await prisma.queueToken.findFirst({
-    where: { appointmentId },
-  });
-
-  if (existingToken) {
-    throw AppError.conflict('Queue token already generated for this appointment');
-  }
-
-  // Get the last token number for the doctor on this date
-  const dayStart = new Date(appointment.appointmentDate);
-  dayStart.setUTCHours(0, 0, 0, 0);
-  const dayEnd = new Date(appointment.appointmentDate);
-  dayEnd.setUTCHours(23, 59, 59, 999);
-
-  const lastToken = await prisma.queueToken.findFirst({
-    where: {
-      tenantId,
-      doctorId: appointment.doctorId,
-      createdAt: { gte: dayStart, lte: dayEnd },
-    },
-    orderBy: { tokenNumber: 'desc' },
-  });
-
-  // tokenNumber is a string field in schema (VarChar(20))
-  const lastTokenNum = lastToken ? parseInt(lastToken.tokenNumber, 10) : 0;
-  const tokenNumber = (lastTokenNum + 1).toString().padStart(3, '0');
-
-  const token = await prisma.queueToken.create({
-    data: {
-      tenantId,
-      appointmentId,
-      doctorId: appointment.doctorId,
-      patientId: appointment.patientId,
-      tokenNumber,
-      queueDate: appointment.appointmentDate,
-      status: 'waiting',
-    },
-    include: {
-      patient: {
-        select: { id: true, mrn: true, firstName: true, lastName: true },
-      },
-    },
-  });
-
-  logger.info(
-    { tenantId, appointmentId, tokenNumber },
-    'Queue token generated',
-  );
-  return token;
+export async function generateQueueToken(tenantId: string, appointmentId: string, userId?: string) {
+  return issueToken(tenantId, appointmentId, userId);
 }
 
 /**
@@ -2716,14 +2665,13 @@ export async function getQueueByDoctor(tenantId: string, doctorId: string, date?
   const targetDate = new Date(date || istDateStr());
   const dayStart = new Date(targetDate);
   dayStart.setUTCHours(0, 0, 0, 0);
-  const dayEnd = new Date(targetDate);
-  dayEnd.setUTCHours(23, 59, 59, 999);
 
   const queue = await prisma.queueToken.findMany({
     where: {
       tenantId,
       doctorId,
-      createdAt: { gte: dayStart, lte: dayEnd },
+      // The token's own day (IST calendar date), not when the row was made in UTC.
+      queueDate: dayStart,
     },
     include: {
       patient: {

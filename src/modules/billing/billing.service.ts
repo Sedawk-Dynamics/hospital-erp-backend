@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
 import { prisma } from '../../config/database';
@@ -8014,7 +8015,8 @@ export async function setBillDiscount(
   );
 
   // Remove any prior bill-level discount rows (keep an audit row).
-  await prisma.discount.deleteMany({ where: { billId } });
+  // An offer code's discount is its own row (item 096) and stays.
+  await prisma.discount.deleteMany({ where: { billId, campaignId: null } });
   if (data.discountValue > 0) {
     await prisma.discount.create({
       data: {
@@ -8109,18 +8111,32 @@ export async function createSplitPayment(
     throw AppError.badRequest('Cannot pay a cancelled bill');
   }
 
-  const totalSplit = data.splits.reduce((s, x) => s + x.amount, 0);
+  // Item 086: money is summed in paise, so ₹0.10 + ₹0.20 is ₹0.30 and not
+  // 0.30000000000000004 — that float was enough to refuse an exact payment.
+  const splits = data.splits.map((x) => ({ ...x, amount: r2(x.amount) }));
+  if (splits.some((x) => !(x.amount > 0))) throw AppError.badRequest('Every payment line needs an amount above ₹0');
+  const totalSplit = r2(splits.reduce((s, x) => s + x.amount, 0));
   const balanceDue = toNumber(bill.balanceDue);
   if (totalSplit <= 0) throw AppError.badRequest('Split total must be > 0');
-  if (totalSplit > balanceDue) {
+  if (totalSplit > balanceDue + 0.001) {
     throw AppError.badRequest(
-      `Split total (${totalSplit}) exceeds balance due (${balanceDue})`,
+      `The payment lines add up to ₹${totalSplit.toLocaleString('en-IN')}, more than the balance due of ₹${balanceDue.toLocaleString('en-IN')}. Reduce a line — a payment cannot be more than the bill.`,
     );
   }
+  // One id ties the lines together, so they print as one receipt (item 086).
+  const splitGroupId = splits.length > 1 ? randomUUID() : null;
 
   const result = await prisma.$transaction(async (tx) => {
-    const payments = [] as { id: string; receiptId: string; amount: number; method: string }[];
-    for (const split of data.splits) {
+    // Read the balance again inside the transaction: another counter may have
+    // taken money on this bill since the check above.
+    const fresh = await tx.bill.findUnique({ where: { id: data.billId }, select: { balanceDue: true, status: true } });
+    if (!fresh || fresh.status === 'paid' || totalSplit > toNumber(fresh.balanceDue) + 0.001) {
+      throw AppError.badRequest(
+        `This bill was paid at another counter meanwhile — the balance due is now ₹${toNumber(fresh?.balanceDue ?? 0).toLocaleString('en-IN')}. Reopen Collect Payment.`,
+      );
+    }
+    const payments = [] as { id: string; receiptId: string; receiptNumber: string; amount: number; method: string }[];
+    for (const split of splits) {
       // Pass `tx` so each split's number reflects the ones created earlier in
       // THIS transaction (otherwise every split collides on the same number).
       const receiptNumber = await generateReceiptNumber(tenantId, tx);
@@ -8133,11 +8149,12 @@ export async function createSplitPayment(
           paymentMethod: mapPaymentMethod(split.paymentMethod) as any,
           paymentSource: 'frontdesk',
           paymentType: 'regular',
-          transactionId: split.referenceNumber,
+          transactionId: split.referenceNumber?.trim() || undefined,
           notes: split.notes,
           status: 'completed',
           paymentDate: new Date(),
           processedBy: userId,
+          splitGroupId,
         },
       });
       const receipt = await tx.receipt.create({
@@ -8149,19 +8166,24 @@ export async function createSplitPayment(
           amount: split.amount,
         },
       });
-      payments.push({ id: payment.id, receiptId: receipt.id, amount: split.amount, method: split.paymentMethod });
+      payments.push({ id: payment.id, receiptId: receipt.id, receiptNumber, amount: split.amount, method: split.paymentMethod });
     }
 
     const settled = await applyPaymentToBill(tx, data.billId);
 
     return {
       payments,
+      splitGroupId,
+      // The receipt to print: it lists every line of this payment.
+      receiptId: payments[0]?.receiptId ?? null,
+      receiptNumber: payments[0]?.receiptNumber ?? null,
       totalCollected: totalSplit,
       newBalance: toNumber(settled.balanceDue),
+      billStatus: settled.status,
     };
   });
 
-  logger.info({ tenantId, billId: data.billId, totalCollected: totalSplit }, 'Split payment recorded');
+  logger.info({ tenantId, billId: data.billId, totalCollected: totalSplit, lines: splits.length }, 'Split payment recorded');
   void writeAudit({
     tenantId,
     userId,
@@ -8169,12 +8191,14 @@ export async function createSplitPayment(
     entityType: 'payment',
     entityId: result.payments[0]?.id ?? data.billId,
     description:
-      `₹${totalSplit} collected on bill ${bill.billNumber} across ${data.splits.length} modes ` +
-      `(${data.splits.map((s) => `${s.paymentMethod.replace(/_/g, ' ')} ₹${s.amount}`).join(', ')})`,
+      `₹${totalSplit} collected on bill ${bill.billNumber} across ${splits.length} modes ` +
+      `(${splits.map((s) => `${s.paymentMethod.replace(/_/g, ' ')} ₹${s.amount}`).join(', ')})`,
     newValues: {
       billId: data.billId,
       totalCollected: totalSplit,
-      splits: data.splits.map((s) => ({ amount: s.amount, paymentMethod: s.paymentMethod })),
+      splits: splits.map((s) => ({ amount: s.amount, paymentMethod: s.paymentMethod, referenceNumber: s.referenceNumber ?? null })),
+      splitGroupId: result.splitGroupId,
+      receiptNumbers: result.payments.map((p) => p.receiptNumber),
       paymentIds: result.payments.map((p) => p.id),
     },
   });
@@ -9071,7 +9095,37 @@ export async function getReceiptById(tenantId: string, receiptId: string) {
     },
   });
   if (!receipt) throw AppError.notFound('Receipt not found');
-  return receipt;
+  // Item 086: a split payment prints as ONE receipt listing every line, which
+  // ever line's receipt was opened.
+  const groupId = (receipt.payment as { splitGroupId?: string | null }).splitGroupId;
+  if (!groupId) return { ...receipt, splitLines: null };
+  const lines = await prisma.payment.findMany({
+    where: { tenantId, splitGroupId: groupId },
+    select: {
+      id: true,
+      amount: true,
+      paymentMethod: true,
+      transactionId: true,
+      status: true,
+      createdAt: true,
+      receipt: { select: { receiptNumber: true } },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  return {
+    ...receipt,
+    splitLines: lines
+      .map((l) => ({
+        paymentId: l.id,
+        amount: toNumber(l.amount),
+        paymentMethod: String(l.paymentMethod),
+        referenceNumber: l.transactionId,
+        status: String(l.status),
+        receiptNumber: l.receipt?.receiptNumber ?? null,
+      }))
+      // Receipt numbers are issued in order within the one transaction.
+      .sort((a, b) => String(a.receiptNumber ?? '').localeCompare(String(b.receiptNumber ?? ''), 'en', { numeric: true })),
+  };
 }
 
 // --- Day-end snapshot ---

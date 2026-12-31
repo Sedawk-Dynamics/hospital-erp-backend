@@ -592,7 +592,7 @@ export async function generateQueueToken(
 ) {
   try {
     const tenantId = req.user!.tenantId;
-    const token = await appointmentsService.generateQueueToken(tenantId, req.params.id as string);
+    const token = await appointmentsService.generateQueueToken(tenantId, req.params.id as string, req.user!.userId);
     sendResponse({
       res,
       statusCode: 201,

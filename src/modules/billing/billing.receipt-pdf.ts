@@ -55,6 +55,15 @@ interface ReceiptLike {
       }>;
     };
   };
+  /** Item 086: every line of a split payment, when this receipt is one of them. */
+  splitLines?: Array<{
+    paymentId: string;
+    amount: number;
+    paymentMethod: string;
+    referenceNumber?: string | null;
+    status: string;
+    receiptNumber: string | null;
+  }> | null;
   tenant?: {
     name?: string | null;
     address?: string | null;
@@ -67,6 +76,19 @@ interface ReceiptLike {
 
 const fmt = (n: number | string | null | undefined) =>
   `₹${Number(n ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+const METHOD_LABEL: Record<string, string> = {
+  cash: 'Cash',
+  upi: 'UPI',
+  credit_card: 'Credit card',
+  debit_card: 'Debit card',
+  bank_transfer: 'Net banking / bank',
+  cheque: 'Cheque',
+  insurance: 'Insurance',
+  wallet: 'Wallet',
+  other: 'Other',
+};
+const methodLabel = (m: string) => METHOD_LABEL[m] ?? m.replace(/_/g, ' ');
 
 export function streamReceiptPdf(
   res: Response,
@@ -82,6 +104,14 @@ export function streamReceiptPdf(
   if (isCancellation) title = 'Bill Cancellation Receipt';
   else if (isReversed) title = 'Reversal Receipt';
 
+  // Item 086: one receipt for a payment split across modes. It carries the
+  // first line's number and lists every line (each line keeps its own number,
+  // which is what the Cash Counter shows against it).
+  const lines = receipt.splitLines && receipt.splitLines.length > 1 ? receipt.splitLines : null;
+  const receiptNo = lines?.[0]?.receiptNumber ?? receipt.receiptNumber;
+  const liveLines = lines?.filter((l) => l.status !== 'reversed') ?? [];
+  const receiptTotal = lines ? liveLines.reduce((sum, l) => sum + Number(l.amount), 0) : Number(receipt.amount);
+
   const { pdf, theme } = createBrandedDocument({
     res,
     branding,
@@ -89,17 +119,17 @@ export function streamReceiptPdf(
     title,
     subtitle: `Bill ${receipt.payment.bill.billNumber}`,
     meta: [
-      { label: 'Receipt', value: receipt.receiptNumber },
+      { label: 'Receipt', value: receiptNo },
       { label: 'Date', value: new Date(receipt.receiptDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) },
     ],
-    filename: `receipt-${receipt.receiptNumber}.pdf`,
+    filename: `receipt-${receiptNo}.pdf`,
   });
   // Who / what this receipt is for.
   drawKeyValueCard(pdf, theme, [
-    ['Receipt No', receipt.receiptNumber],
+    ['Receipt No', receiptNo],
     ['Bill No', receipt.payment.bill.billNumber],
     ['Date', new Date(receipt.receiptDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })], // gap 362
-    ['Txn Ref', receipt.payment.transactionId ?? '—'],
+    ['Txn Ref', lines ? 'See payment lines below' : (receipt.payment.transactionId ?? '—')],
     ['Patient', `${receipt.payment.bill.patient.firstName} ${receipt.payment.bill.patient.lastName ?? ''}`.trim()],
     ['MRN', receipt.payment.bill.patient.mrn ?? '—'],
   ]);
@@ -157,17 +187,53 @@ export function streamReceiptPdf(
   sumRow('Balance due', fmt(receipt.payment.bill.balanceDue), true);
   pdf.moveDown(0.6);
 
-  drawSectionHeading(pdf, theme, 'This receipt');
-  drawKeyValueCard(
-    pdf,
-    theme,
-    [
-      ['Amount', fmt(receipt.amount)],
-      ['Method', receipt.payment.paymentMethod.replace('_', ' ').toUpperCase()],
-      ['Type', receipt.payment.paymentType.toUpperCase()],
-    ],
-    3,
-  );
+  if (lines) {
+    drawSectionHeading(pdf, theme, 'This receipt — paid by');
+    drawTable(
+      pdf,
+      theme,
+      [
+        { header: 'Method', width: 0.26 },
+        { header: 'Reference', width: 0.3 },
+        { header: 'Line no', width: 0.24 },
+        { header: 'Amount', width: 0.2, align: 'right' },
+      ],
+      [
+        ...lines.map((l) => [
+          methodLabel(l.paymentMethod) + (l.status === 'reversed' ? ' (reversed)' : ''),
+          l.referenceNumber || '—',
+          l.receiptNumber ?? '—',
+          fmt(l.amount),
+        ]),
+        ['Total received', '', '', fmt(receiptTotal)],
+      ],
+    );
+    pdf.moveDown(0.3);
+    const due = Number(receipt.payment.bill.balanceDue ?? 0);
+    pdf
+      .font(theme.font.bold)
+      .fontSize(theme.size.body)
+      .fillColor(theme.ink)
+      .text(
+        due > 0.004 ? `Balance due on the bill: ${fmt(due)}` : 'Bill fully paid — nothing due.',
+        theme.margin,
+        pdf.y,
+        { width: theme.contentWidth },
+      );
+    pdf.moveDown(0.5);
+  } else {
+    drawSectionHeading(pdf, theme, 'This receipt');
+    drawKeyValueCard(
+      pdf,
+      theme,
+      [
+        ['Amount', fmt(receipt.amount)],
+        ['Method', receipt.payment.paymentMethod.replace('_', ' ').toUpperCase()],
+        ['Type', receipt.payment.paymentType.toUpperCase()],
+      ],
+      3,
+    );
+  }
   if (receipt.payment.notes) {
     pdf
       .font(theme.font.italic)
