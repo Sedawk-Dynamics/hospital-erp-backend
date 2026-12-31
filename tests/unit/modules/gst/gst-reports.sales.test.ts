@@ -174,6 +174,64 @@ describe('the folds of A-1', () => {
     expect(r.unclassified.totalAmount).toBe(100);
   });
 
+  // M-02: a 0% row carried no GST, so it is not 'taxable value'. Table 12
+  // still lists it, but the screen shows it apart from the taxed rows.
+  it('A-3 keeps 0% (tax-free) rows out of the taxable value', async () => {
+    seed([bill({ billItems: [
+      taxedItem({ description: 'Registration Fee', hsnSacCode: '9993', unitPrice: 100, taxPercent: 18,
+        taxableValue: 100, taxAmount: 18, cgstAmount: 9, sgstAmount: 9, totalAmount: 118 }),
+      item({ description: 'Consultation Fee', hsnSacCode: '9993', quantity: 19, unitPrice: 447.37,
+        taxableValue: 8500, totalAmount: 8500 }),
+    ] })]);
+    const r = await getHsnSummary(TENANT);
+    expect(r.byCode).toHaveLength(2);
+    expect(r.byCode.find((c) => c.ratePercent === 18)?.taxFree).toBe(false);
+    expect(r.byCode.find((c) => c.ratePercent === 0)?.taxFree).toBe(true);
+    expect(r.taxableTotals.taxableValue).toBe(100);
+    expect(r.taxableTotals.taxAmount).toBe(18);
+    expect(r.taxFreeTotals.taxableValue).toBe(8500);
+    expect(r.taxFreeTotals.taxAmount).toBe(0);
+    // Table 12 itself still adds up every coded row.
+    expect(r.totals.taxableValue).toBe(8600);
+  });
+
+  // M-02 issue 3: the period's returns, grouped by the same code and rate as
+  // the sales, so each code row can be read against what came back.
+  it('A-3 lists returns by the same code and rate as the sales', async () => {
+    seed([bill({ billItems: [taxedItem({ description: 'Telmac 40', category: 'pharmacy', hsnSacCode: '30049099',
+      quantity: 20, unitPrice: 14.29, taxPercent: 5, taxableValue: 285.72, taxAmount: 14.28,
+      cgstAmount: 7.14, sgstAmount: 7.14, totalAmount: 300 })] })]);
+    const note = (over: Record<string, unknown>) => ({
+      id: 'cn', creditNoteNumber: 'CN/000008', noteType: 'credit', issueDate: new Date('2026-09-10T00:00:00Z'),
+      financialYear: '2026-27', reason: 'sales_return', reasonNote: null, patientId: 'p1', recipientGstin: null,
+      placeOfSupplyStateCode: '27', taxableValue: -71.43, cgstAmount: -1.78, sgstAmount: -1.78, igstAmount: 0,
+      cessAmount: 0, taxAmount: -3.57, totalAmount: -75, withinTimeLimit: true,
+      bill: { billNumber: 'BILL-1', invoiceNumber: 'TI/000066', gstDocumentType: 'tax_invoice', billDate: new Date('2026-09-03T00:00:00Z'),
+        isInterState: false, recipientGstin: null, totalAmount: 300, status: 'paid', _count: { billItems: 1 } },
+      patient: null, issuer: null,
+      items: [{ description: 'Telmac 40', hsnSacCode: '30049099', gstTreatment: 'taxable', quantity: -5, taxPercent: 5,
+        taxableValue: -71.43, cgstAmount: -1.78, sgstAmount: -1.78, igstAmount: 0, cessAmount: 0, taxAmount: -3.57, billItem: null }],
+      ...over,
+    });
+    (prisma.creditNote.findMany as any).mockResolvedValue([
+      note({}),
+      // Outside the section 34 time limit: listed in A-6, never netted.
+      note({ id: 'late', creditNoteNumber: 'CN/LATE', withinTimeLimit: false }),
+    ]);
+    const r = await getHsnSummary(TENANT);
+    // The sale stays as billed.
+    expect(r.byCode[0]).toMatchObject({ hsnSac: '3004', ratePercent: 5, quantity: 20, taxableValue: 285.72 });
+    expect(r.returns.noteCount).toBe(1);
+    expect(r.returns.notNetted).toBe(1);
+    expect(r.returns.byCode).toHaveLength(1);
+    expect(r.returns.byCode[0]).toMatchObject({
+      hsnSac: '3004', ratePercent: 5, taxFree: false, quantity: -5, taxableValue: -71.43,
+      cgstAmount: -1.78, sgstAmount: -1.78, creditNotes: ['CN/000008'],
+    });
+    expect(r.returns.taxableTotals.taxableValue).toBe(-71.43);
+    expect(r.returns.taxFreeTotals.taxableValue).toBe(0);
+  });
+
   it('A-4 reports B2B invoice-wise, because the counterparty claims per invoice', async () => {
     seed([bill({ recipientGstin: '27AAPFU0939F1ZV' })]);
     const r = await getB2bRegister(TENANT);

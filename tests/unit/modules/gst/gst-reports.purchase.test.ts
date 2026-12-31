@@ -195,6 +195,13 @@ describe('getItcReversalWorking (B-3)', () => {
     // Every figure names where it came from, so an auditor can follow it
     // rather than rebuild it.
     expect(r.working.every((w) => !!w.source)).toBe(true);
+    // M-04: E and F say they are NET, and which GSTR-3B rows they equal.
+    const E = r.working.find((w) => w.step === 'E')!;
+    const F = r.working.find((w) => w.step === 'F')!;
+    expect(E.label).toContain('net of credit notes, returns and cancellations');
+    expect(F.label).toContain('net of credit notes, returns and cancellations');
+    expect(E.source).toContain('same as GSTR-3B 3.1(c) + 3.1(e) and GSTR-1 Table 8');
+    expect(F.source).toContain('same as GSTR-3B 3.1(a) + 3.1(c) + 3.1(e)');
   });
 
   // The system does not record which purchases were used exclusively for what,
