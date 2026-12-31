@@ -552,49 +552,37 @@ describe('AppointmentsService', () => {
   // ---------------------------------------------------------------------------
   // generateQueueToken
   // ---------------------------------------------------------------------------
+  // Item 024: numbers come from a per-doctor daily counter, and asking again
+  // returns the token already given (walk-in and check-in both ask).
   describe('generateQueueToken', () => {
-    it('should create a sequential queue token', async () => {
-      vi.mocked(prisma.appointment.findFirst).mockResolvedValue({
-        id: 'apt-1', doctorId: 'doc-1', patientId: 'patient-1',
-        appointmentDate: FUTURE_DATE,
-        doctor: { id: 'doc-1' },
-      } as any);
-      vi.mocked(prisma.queueToken.findFirst)
-        .mockResolvedValueOnce(null)  // no existing token for this appointment
-        .mockResolvedValueOnce(null); // no previous tokens today
-      vi.mocked(prisma.queueToken.create).mockResolvedValue({
-        id: 'qt-1', tokenNumber: '001', appointmentId: 'apt-1',
-        patient: { id: 'patient-1', mrn: 'MRN-001', firstName: 'John', lastName: 'Doe' },
-      } as any);
+    const appointment = {
+      id: 'apt-1', doctorId: 'doc-1', patientId: 'patient-1',
+      appointmentDate: FUTURE_DATE,
+      doctor: { id: 'doc-1' },
+    };
+
+    it('should create the first token of the day as 001', async () => {
+      vi.mocked(prisma.appointment.findFirst).mockResolvedValue(appointment as any);
+      vi.mocked(prisma.queueToken.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.queueTokenCounter.upsert).mockResolvedValue({ lastNumber: 1 } as any);
+      vi.mocked(prisma.queueToken.create).mockImplementation(async ({ data }: any) => ({ id: 'qt-1', ...data }) as any);
 
       const result = await appointmentsService.generateQueueToken('tenant-1', 'apt-1');
 
-      expect(result).toBeDefined();
       expect(result.tokenNumber).toBe('001');
     });
 
-    it('should increment token number from last token', async () => {
-      vi.mocked(prisma.appointment.findFirst).mockResolvedValue({
-        id: 'apt-2', doctorId: 'doc-1', patientId: 'patient-2',
-        appointmentDate: FUTURE_DATE,
-        doctor: { id: 'doc-1' },
-      } as any);
-      vi.mocked(prisma.queueToken.findFirst)
-        .mockResolvedValueOnce(null) // no existing token for this appointment
-        .mockResolvedValueOnce({ tokenNumber: '005' } as any); // last token today
-      vi.mocked(prisma.queueToken.create).mockResolvedValue({
-        id: 'qt-2', tokenNumber: '006', appointmentId: 'apt-2',
-        patient: { id: 'patient-2', mrn: 'MRN-002', firstName: 'Jane', lastName: 'Doe' },
-      } as any);
+    it('should take the next number from the daily counter', async () => {
+      vi.mocked(prisma.appointment.findFirst).mockResolvedValue({ ...appointment, id: 'apt-2' } as any);
+      vi.mocked(prisma.queueToken.findFirst).mockResolvedValue(null);
+      vi.mocked(prisma.queueTokenCounter.upsert).mockResolvedValue({ lastNumber: 6 } as any);
+      vi.mocked(prisma.queueToken.create).mockImplementation(async ({ data }: any) => ({ id: 'qt-2', ...data }) as any);
 
       const result = await appointmentsService.generateQueueToken('tenant-1', 'apt-2');
 
       expect(result.tokenNumber).toBe('006');
-      // Verify the create call used the incremented token number
-      expect(prisma.queueToken.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ tokenNumber: '006' }),
-        }),
+      expect(prisma.queueTokenCounter.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: { lastNumber: { increment: 1 } } }),
       );
     });
 
@@ -606,19 +594,14 @@ describe('AppointmentsService', () => {
       ).rejects.toThrow(AppError);
     });
 
-    it('should throw conflict if token already exists for the appointment', async () => {
-      vi.mocked(prisma.appointment.findFirst).mockResolvedValue({
-        id: 'apt-1', doctorId: 'doc-1', patientId: 'patient-1',
-        appointmentDate: FUTURE_DATE,
-        doctor: { id: 'doc-1' },
-      } as any);
-      vi.mocked(prisma.queueToken.findFirst).mockResolvedValue({
-        id: 'qt-existing', tokenNumber: '001',
-      } as any);
+    it('should return the existing token rather than give a second number', async () => {
+      vi.mocked(prisma.appointment.findFirst).mockResolvedValue(appointment as any);
+      vi.mocked(prisma.queueToken.findFirst).mockResolvedValue({ id: 'qt-existing', tokenNumber: '001' } as any);
 
-      await expect(
-        appointmentsService.generateQueueToken('tenant-1', 'apt-1'),
-      ).rejects.toThrow(AppError);
+      const result = await appointmentsService.generateQueueToken('tenant-1', 'apt-1');
+
+      expect(result).toMatchObject({ id: 'qt-existing', tokenNumber: '001' });
+      expect(prisma.queueToken.create).not.toHaveBeenCalled();
     });
   });
 });

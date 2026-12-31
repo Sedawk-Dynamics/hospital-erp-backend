@@ -19,6 +19,9 @@ export const SYSTEM_ROLE_NAMES = [
   // Runs one hospital day to day: everything the hospital admin does there,
   // except managing staff accounts and roles (see managerPermissions below).
   'hospital_manager',
+  // Item 025: the Medical Records Department. Merges duplicate patient files and
+  // edits the self-registration form; reads patients and the MRD file register.
+  'mrd_staff',
 ] as const;
 
 export const PERMISSION_MODULES = [
@@ -408,6 +411,16 @@ export function getRolePermissions(): Record<string, PermissionDef[]> {
       { module: 'counselling', action: 'read' }, { module: 'counselling', action: 'create' },
       { module: 'counselling', action: 'update' },
       { module: 'patients', action: 'read' },
+    ],
+
+    // Item 025: Medical Records. Corrects and merges patient files (the merge
+    // itself is gated on the role, see MERGE_ROLES), keeps the MRD file
+    // register (gated on admissions), and reads visits to see a file's history.
+    mrd_staff: [
+      { module: 'patients', action: 'read' }, { module: 'patients', action: 'update' },
+      { module: 'admissions', action: 'read' }, { module: 'admissions', action: 'update' },
+      { module: 'appointments', action: 'read' }, { module: 'visits', action: 'read' },
+      { module: 'audit_logs', action: 'read' },
     ],
   };
 }

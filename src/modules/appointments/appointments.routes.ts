@@ -28,6 +28,7 @@ import {
   bookingChargePreviewSchema,
 } from './appointments.validation';
 import * as controller from './appointments.controller';
+import { queueRoutes } from './queue.routes';
 
 export const appointmentRoutes = Router();
 
@@ -182,6 +183,9 @@ appointmentRoutes.get(
 );
 
 // --- Queue (must be before /:id routes) ---
+
+// Item 024: OPD token queue — board, Call next, Skip, Recall, No-show, token settings.
+appointmentRoutes.use('/opd-queue', queueRoutes);
 
 // Get queue for a doctor on a date
 appointmentRoutes.get(

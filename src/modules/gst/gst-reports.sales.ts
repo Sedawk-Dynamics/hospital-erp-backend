@@ -393,6 +393,106 @@ export async function getRateWiseSummary(tenantId: string, query: SalesReportQue
   };
 }
 
+type ReturnTotals = {
+  count: number; quantity: number; taxableValue: number; cgstAmount: number; sgstAmount: number;
+  igstAmount: number; cessAmount: number; taxAmount: number; totalAmount: number;
+};
+const emptyReturnTotals = (): ReturnTotals => ({
+  count: 0, quantity: 0, taxableValue: 0, cgstAmount: 0, sgstAmount: 0,
+  igstAmount: 0, cessAmount: 0, taxAmount: 0, totalAmount: 0,
+});
+function addReturnLine(t: ReturnTotals, l: {
+  quantity: unknown; taxableValue: number; cgstAmount: number; sgstAmount: number;
+  igstAmount: number; cessAmount: number; taxAmount: number;
+}): ReturnTotals {
+  return {
+    count: t.count + 1,
+    quantity: r2(t.quantity + Number(l.quantity ?? 0)),
+    taxableValue: r2(t.taxableValue + l.taxableValue),
+    cgstAmount: r2(t.cgstAmount + l.cgstAmount),
+    sgstAmount: r2(t.sgstAmount + l.sgstAmount),
+    igstAmount: r2(t.igstAmount + l.igstAmount),
+    cessAmount: r2(t.cessAmount + l.cessAmount),
+    taxAmount: r2(t.taxAmount + l.taxAmount),
+    totalAmount: r2(t.totalAmount + l.taxableValue + l.taxAmount),
+  };
+}
+
+/**
+ * A-3's returns block (M-02 issue 3). Reads the same notes A-6 lists and
+ * nets only the ones A-6 and GSTR-1 net (inside the section 34 time limit,
+ * original sale still in the register), so a note is never taken off twice.
+ * Values stay negative — a return reduces the sale.
+ */
+async function hsnReturns(tenantId: string, query: SalesReportQuery, sixDigit: boolean) {
+  const { getCreditNoteRegister, notesThatReduceOutward } = await import('./gst-reports.returns');
+  const { rows: notes } = await getCreditNoteRegister(tenantId, { from: query.from, to: query.to });
+  // A-3 run for B2B or B2C only (the Table 12 split) takes that side's notes.
+  const sideNotes = notes.filter((nt) =>
+    query.customerType === 'b2b' ? !!nt.recipientGstin
+      : query.customerType === 'b2c' ? !nt.recipientGstin
+        : true,
+  );
+  const netted = notesThatReduceOutward(sideNotes);
+  const byKey = new Map<string, { hsnSac: string; description: string; ratePercent: number; notes: Set<string>; t: ReturnTotals }>();
+  let uncoded = emptyReturnTotals();
+  let unitemised = emptyReturnTotals();
+  for (const nt of netted) {
+    if (!nt.items.length) {
+      unitemised = addReturnLine(unitemised, { ...nt, quantity: 0 });
+      continue;
+    }
+    for (const it of nt.items) {
+      const code = hsnForReturn(it.hsnSacCode, sixDigit);
+      if (!code) { uncoded = addReturnLine(uncoded, it); continue; }
+      const rate = Number(it.taxPercent ?? 0);
+      const key = `${code}:${rate}`;
+      const row = byKey.get(key) ?? { hsnSac: code, description: it.description, ratePercent: rate, notes: new Set<string>(), t: emptyReturnTotals() };
+      row.t = addReturnLine(row.t, it);
+      row.notes.add(nt.creditNoteNumber);
+      byKey.set(key, row);
+    }
+  }
+  const byCode = [...byKey.values()]
+    .map((r) => ({
+      hsnSac: r.hsnSac,
+      description: r.description,
+      ratePercent: r.ratePercent,
+      taxFree: isTaxFreeRate(r.ratePercent),
+      creditNotes: [...r.notes],
+      lines: r.t.count,
+      quantity: r.t.quantity,
+      taxableValue: r.t.taxableValue,
+      cgstAmount: r.t.cgstAmount,
+      sgstAmount: r.t.sgstAmount,
+      igstAmount: r.t.igstAmount,
+      cessAmount: r.t.cessAmount,
+      taxAmount: r.t.taxAmount,
+      totalAmount: r.t.totalAmount,
+    }))
+    .sort((a, b) => a.hsnSac.localeCompare(b.hsnSac) || b.ratePercent - a.ratePercent);
+  const sum = (rows: typeof byCode) => rows.reduce(
+    (t, r) => addReturnLine(t, r), emptyReturnTotals(),
+  );
+  return {
+    /** Credit notes in the period that reduce sales. */
+    noteCount: netted.length,
+    /** Listed in A-6 but not netted: outside the time limit or the sale already voided. */
+    notNetted: sideNotes.length - netted.length,
+    byCode,
+    totals: sum(byCode),
+    taxableTotals: sum(byCode.filter((r) => !r.taxFree)),
+    taxFreeTotals: sum(byCode.filter((r) => r.taxFree)),
+    /** Returned lines with no HSN / SAC — like their sales, they cannot go on a code row. */
+    uncoded,
+    /** Old notes saved without lines: their code cannot be known. */
+    unitemised,
+  };
+}
+
+/** A line or row billed at 0% carried no GST, whatever its treatment label says. */
+const isTaxFreeRate = (rate: number | null | undefined) => !(Number(rate ?? 0) > 0);
+
 /**
  * A-3 — HSN / SAC Summary, the shape GSTR-1 Table 12 wants.
  *
@@ -432,6 +532,12 @@ export async function getHsnSummary(
       uqcLabel: UQC_CODES[uqcForLine(v.lines[0])] ?? 'Others',
       // Table 12 asks for quantity as well as value.
       quantity: v.lines.reduce((t, l) => t + l.quantity, 0),
+      /**
+       * M-02: a 0% row carried no GST — a nil-rated, exempt or non-GST sale.
+       * It stays in Table 12 (which lists every code), but it is not
+       * 'taxable value', so the screen shows it apart from the taxed rows.
+       */
+      taxFree: isTaxFreeRate(v.lines[0].taxRatePercent),
       ...v.totals,
     }))
     .sort((a, b) => a.hsnSac.localeCompare(b.hsnSac) || b.ratePercent - a.ratePercent);
@@ -441,7 +547,18 @@ export async function getHsnSummary(
     /** 6 digits above ₹5 crore aggregate turnover, 4 below. */
     reportingDigits: sixDigit ? 6 : 4,
     byCode,
+    /** Every coded line, taxed and tax-free — what Table 12 adds up to. */
     totals: totalOf(coded),
+    /** M-02: only the rows that carried GST (rate above 0%). Ties to A-1's taxed lines. */
+    taxableTotals: totalOf(coded.filter((l) => !isTaxFreeRate(l.taxRatePercent))),
+    /** M-02: the 0% rows — nil-rated, exempt and non-GST sales with a code. */
+    taxFreeTotals: totalOf(coded.filter((l) => isTaxFreeRate(l.taxRatePercent))),
+    /**
+     * M-02 issue 3: the returns and credit notes of the same period, grouped
+     * by the same code and rate as the sales rows, so each can be read against
+     * its sale. Shown beside the sales; byCode itself stays as billed.
+     */
+    returns: await hsnReturns(tenantId, query, sixDigit),
     /** Billed with no code at all — these belong in C-3, not in a return. */
     unclassified: totalOf(uncoded),
   };

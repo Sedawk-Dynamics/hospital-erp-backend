@@ -592,6 +592,20 @@ async function readReturnedCredit(tenantId: string, query: SalesReportQuery) {
 }
 
 /**
+ * M-04: B-3's E and F say where they come from and that they are NET —
+ * the gross from A-7, less the credit notes, equals the GSTR-3B rows — so
+ * the accountant can tie them out without opening another report.
+ */
+function netTurnoverSource(kind: 'exempt' | 'total', gross: number, net: number, ties: string): string {
+  const inr = (v: number) => `₹${Number(v ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const notes = r2(Number(gross ?? 0) - Number(net ?? 0));
+  const what = kind === 'exempt' ? 'A-7 exempt, nil-rated and non-GST turnover' : 'A-7 total turnover';
+  return notes !== 0
+    ? `${what}: gross ${inr(gross)} − credit notes ${inr(notes)} = ${inr(net)} · same as ${ties}`
+    : `${what}: ${inr(net)} (no credit notes against it this period) · same as ${ties}`;
+}
+
+/**
  * C3 head by head. The Rule 42 reversal is a share of the COMMON credit, so it
  * is spread over the heads that hold credit in the proportion they hold it.
  * A head already below zero (goods returned on it beyond its credit) keeps
@@ -814,10 +828,12 @@ export async function getItcReversalWorking(tenantId: string, query: SalesReport
       { step: 'T4', label: 'Used exclusively for taxable supplies', amount: T4,
         source: 'Not recorded — see the note' },
       { step: 'C2', label: 'Common credit', amount: C2, source: 'C1 − T4' },
-      { step: 'E', label: 'Exempt turnover in the period (net of credit notes)', amount: E,
-        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover — the GSTR-1 Table 8 figure' },
-      { step: 'F', label: 'Total turnover in the period (net of credit notes)', amount: F,
-        source: 'A-7 Exempt, Nil-rated and Non-GST Turnover' },
+      { step: 'E', label: 'Exempt turnover in the period — net of credit notes, returns and cancellations', amount: E,
+        source: netTurnoverSource('exempt', turnover.exemptTurnover, E,
+          'GSTR-3B 3.1(c) + 3.1(e) and GSTR-1 Table 8') },
+      { step: 'F', label: 'Total turnover in the period — net of credit notes, returns and cancellations', amount: F,
+        source: netTurnoverSource('total', turnover.totalTurnover, F,
+          'GSTR-3B 3.1(a) + 3.1(c) + 3.1(e)') },
       { step: 'D1', label: 'Common credit attributable to exempt supplies — REVERSE', amount: D1,
         source: '(E ÷ F) × C2' },
       { step: 'D2', label: 'Deemed 5% for non-business use', amount: D2,

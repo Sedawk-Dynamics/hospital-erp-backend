@@ -15,6 +15,7 @@ import type {
 } from './users.validation';
 import { fullName } from '../../shared/person-name';
 import { groupAccountForEmail } from '../../shared/linked-accounts';
+import { phoneMatchFilter } from '../../shared/account-holder';
 
 export const usersService = {
   // ─── USER CRUD ───────────────────────────────────────────────────────
@@ -162,13 +163,17 @@ export const usersService = {
   },
 
   /**
-   * Find users by exact phone or email, across ALL tenants. Used by front-desk to
+   * Find users by phone or email, across ALL tenants. Used by front-desk to
    * link a new patient profile to an existing account-holder.
+   *
+   * The phone is matched on its last 10 digits (#025): the desk types the same
+   * number as "+91 98…", "098…" or "98…", and an exact comparison told them a
+   * number already on file was new, so they filled in a whole second record.
    */
   async findByContact(params: { phone?: string; email?: string }) {
     if (!params.phone && !params.email) return [];
     const or: any[] = [];
-    if (params.phone) or.push({ phone: params.phone });
+    if (params.phone) or.push({ phone: phoneMatchFilter(params.phone) });
     if (params.email) or.push({ email: { equals: params.email, mode: 'insensitive' as const } });
 
     return prisma.user.findMany({

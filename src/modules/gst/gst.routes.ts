@@ -1,7 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate';
-import { requirePermission, requireRoles } from '../../middleware/authorize';
+import { requireRoles } from '../../middleware/authorize';
 import { validate } from '../../middleware/validate';
 import { sendResponse } from '../../shared/apiResponse';
 import type { AuthenticatedRequest } from '../../shared/types';
@@ -31,14 +31,12 @@ gstRoutes.use(gstEinvoiceRoutes);
  * GST reports show the hospital's complete revenue position, so they are not
  * open to everyone who can read a bill.
  *
- * `billing:read` is too wide — doctor and patient both hold it, and neither
- * should see the hospital's turnover or its tax liability. `billing:approve` is
- * the narrowest existing permission that still covers the people who need
- * these: the front desk, billing admin, insurance staff and hospital admin.
- * That matches the instruction that the accounts/GST team owns the reports and
- * management gets access.
+ * Item 224 (decision of 26 Dec 2026): reports are for the Hospital Admin and
+ * the Hospital Manager only — not the cashier, front desk, billing admin or
+ * insurance staff, who used to reach these through `billing:approve`.
  */
-const gstReportAccess = [authenticate, requirePermission('billing', 'approve')];
+export const GST_REPORT_ROLES = ['super_admin', 'admin', 'hospital_manager'] as const;
+const gstReportAccess = [authenticate, requireRoles(...GST_REPORT_ROLES)];
 
 const advancesQuerySchema = z.object({
   query: z.object({

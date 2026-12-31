@@ -248,6 +248,25 @@ enum QueueStatus {
   in_consultation @map("in_consultation")
   completed       @map("completed")
   skipped         @map("skipped")
+  // Item 024: called to the room but not yet seen; left without being seen;
+  // appointment cancelled after the token was given.
+  called          @map("called")
+  no_show         @map("no_show")
+  cancelled       @map("cancelled")
+}
+
+// Item 024: every queue action, with who and when (feeds the wait-time report, item 220).
+enum QueueTokenAction {
+  issued    @map("issued")
+  called    @map("called")
+  skipped   @map("skipped")
+  recalled  @map("recalled")
+  no_show   @map("no_show")
+  started   @map("started")
+  completed @map("completed")
+  cancelled @map("cancelled")
+  // A no-show or cancelled patient rebooked and checked in again: back to the end of the line.
+  requeued  @map("requeued")
 }
 
 enum VisitType {
@@ -2855,12 +2874,16 @@ model DoctorProfile {
   specialization   String?          @db.VarChar(255)
   specialty        DoctorSpecialty? @map("specialty")
   qualifications   String?
-  licenseNumber    String?          @map("license_number") @db.VarChar(100)
-  issuingCouncil   String?          @map("issuing_council") @db.VarChar(255)
-  licenseExpiry    DateTime?        @map("license_expiry") @db.Date
-  signatureUrl     String?          @map("signature_url")
-  experienceYears  Int?             @map("experience_years")
-  consultationFee  Decimal?         @map("consultation_fee") @db.Decimal(10, 2)
+  licenseNumber    String?  @map("license_number") @db.VarChar(100)
+  issuingCouncil   String?  @map("issuing_council") @db.VarChar(255)
+  licenseExpiry    DateTime? @map("license_expiry") @db.Date
+  signatureUrl     String?  @map("signature_url")
+  // Item 024: the OPD room patients are called to ("Room 3").
+  opdRoom          String?  @map("opd_room") @db.VarChar(50)
+  // Item 024: this doctor's own token prefix ("A" -> A-001); empty uses the hospital's.
+  tokenPrefix      String?  @map("token_prefix") @db.VarChar(5)
+  experienceYears  Int?     @map("experience_years")
+  consultationFee  Decimal? @map("consultation_fee") @db.Decimal(10, 2)
   // Days after a paid consultation with THIS doctor during which a return
   // visit carries no consultation fee. Per doctor, not per hospital: the window
   // that suits a surgeon reviewing a post-op wound is not the one for a
@@ -3063,13 +3086,65 @@ model QueueToken {
   consultationStartTime DateTime?   @map("consultation_start_time")
   consultationEndTime   DateTime?   @map("consultation_end_time")
   createdAt             DateTime    @default(now()) @map("created_at")
+  // Item 024: order in the line (a recalled token moves to the front), and
+  // when each step happened. Null position on older rows = the token number.
+  position              Int?        @map("position")
+  calledAt              DateTime?   @map("called_at")
+  skippedAt             DateTime?   @map("skipped_at")
+  noShowAt              DateTime?   @map("no_show_at")
+  recallCount           Int         @default(0) @map("recall_count")
+  updatedAt             DateTime    @default(now()) @updatedAt @map("updated_at")
 
-  tenant      Tenant        @relation(fields: [tenantId], references: [id])
-  patient     Patient       @relation(fields: [patientId], references: [id])
-  doctor      DoctorProfile @relation(fields: [doctorId], references: [id])
-  appointment Appointment?  @relation(fields: [appointmentId], references: [id])
+  tenant      Tenant            @relation(fields: [tenantId], references: [id])
+  patient     Patient           @relation(fields: [patientId], references: [id])
+  doctor      DoctorProfile     @relation(fields: [doctorId], references: [id])
+  appointment Appointment?      @relation(fields: [appointmentId], references: [id])
+  events      QueueTokenEvent[]
 
+  @@index([tenantId, doctorId, queueDate])
   @@map("queue_tokens")
+}
+
+model QueueTokenEvent {
+  id        String           @id @default(uuid())
+  tenantId  String           @map("tenant_id")
+  tokenId   String           @map("token_id")
+  action    QueueTokenAction
+  userId    String?          @map("user_id")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  token QueueToken @relation(fields: [tokenId], references: [id])
+
+  @@index([tenantId, tokenId])
+  @@index([tenantId, createdAt])
+  @@map("queue_token_events")
+}
+
+// Item 024: the last token number given per doctor per day. Incremented in
+// one statement, so two desks issuing at the same moment get different numbers.
+model QueueTokenCounter {
+  id         String   @id @default(uuid())
+  tenantId   String   @map("tenant_id")
+  doctorId   String   @map("doctor_id")
+  queueDate  DateTime @map("queue_date") @db.Date
+  lastNumber Int      @default(0) @map("last_number")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, doctorId, queueDate])
+  @@map("queue_token_counters")
+}
+
+// Item 024: token settings, one row per hospital. Only the Hospital Admin changes them.
+model QueueSettings {
+  id             String   @id @default(uuid())
+  tenantId       String   @unique @map("tenant_id")
+  tokenPrefix    String   @default("") @map("token_prefix") @db.VarChar(5)
+  issueAtCheckIn Boolean  @default(true) @map("issue_at_check_in")
+  updatedBy      String?  @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("queue_settings")
 }
 
 // ============================================================
@@ -7287,6 +7362,8 @@ model ServiceTariff {
   otRequests OtRequest[]
 
   @@map("service_tariffs")
+
+  campaignServices CampaignService[]
 }
 
 model Bill {
@@ -7424,6 +7501,8 @@ model Bill {
 
   @@index([tenantId, irnStatus, billDate])
   @@map("bills")
+
+  campaignRedemptions CampaignRedemption[]
 }
 
 model BillItem {
@@ -7536,6 +7615,10 @@ model Payment {
   /// The advance receipt this row draws down, so an adjustment can be traced to
   /// the money it came out of. GSTR-1 table 11B has no other source.
   sourceAdvancePaymentId String?  @map("source_advance_payment_id")
+  /// Item 086: the lines of one split payment (part cash, part UPI...) share
+  /// this id, so they print as ONE receipt while each line stays its own
+  /// payment row for Day End, Cash Counter and the Collection report.
+  splitGroupId           String?  @map("split_group_id") @db.VarChar(36)
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -7550,6 +7633,7 @@ model Payment {
   drawdowns     Payment[]         @relation("AdvanceDrawdown")
 
   @@index([sourceAdvancePaymentId])
+  @@index([splitGroupId])
   @@map("payments")
 }
 
@@ -7653,6 +7737,9 @@ model Discount {
   /// approval gate existed stays in effect, and so a hospital that never turns
   /// the gate on behaves exactly as it always did.
   status          DiscountStatus @default(approved)
+  // Item 096: set when the discount came from an offer code, so the counter's
+  // own concession (which replaces its earlier rows) leaves it alone.
+  campaignId      String?        @map("campaign_id")
   /// Who asked for it, as distinct from who allowed it.
   requestedBy     String?        @map("requested_by")
   decidedAt       DateTime?      @map("decided_at")
@@ -10200,7 +10287,140 @@ model AbdmHipDataPush {
   @@map("abdm_hip_data_push")
 }
 
+// ── Item 096: campaigns and offer codes ─────────────────────────────────────
+// The Hospital Admin creates an offer code for chosen services (a health-check
+// package is a service in the Service Master), with dates, a discount and an
+// optional limit on uses. The billing counter applies the code to a bill.
 
+model Campaign {
+  id                String       @id @default(uuid())
+  tenantId          String       @map("tenant_id")
+  name              String       @db.VarChar(120)
+  // Stored in capitals; unique within the hospital.
+  code              String       @db.VarChar(30)
+  // Inclusive, India dates.
+  startDate         DateTime     @map("start_date") @db.Date
+  endDate           DateTime     @map("end_date") @db.Date
+  discountType      DiscountType @map("discount_type")
+  discountValue     Decimal      @map("discount_value") @db.Decimal(10, 2)
+  // Null = no limit.
+  maxUses           Int?         @map("max_uses")
+  isActive          Boolean      @default(true) @map("is_active")
+  deactivatedReason String?      @map("deactivated_reason") @db.VarChar(500)
+  createdBy         String?      @map("created_by")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @default(now()) @updatedAt @map("updated_at")
+
+  services    CampaignService[]
+  redemptions CampaignRedemption[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive])
+  @@map("campaigns")
+}
+
+model CampaignService {
+  id              String @id @default(uuid())
+  campaignId      String @map("campaign_id")
+  serviceTariffId String @map("service_tariff_id")
+
+  campaign      Campaign      @relation(fields: [campaignId], references: [id])
+  // A service deleted from the Service Master just drops out of the campaign.
+  serviceTariff ServiceTariff @relation(fields: [serviceTariffId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, serviceTariffId])
+  @@map("campaign_services")
+}
+
+// One use of a code on one bill. Removing the code keeps the row (removedAt);
+// a cancelled bill gives its use back without touching the row.
+model CampaignRedemption {
+  id             String    @id @default(uuid())
+  tenantId       String    @map("tenant_id")
+  campaignId     String    @map("campaign_id")
+  billId         String    @map("bill_id")
+  discountId     String?   @map("discount_id")
+  eligibleAmount Decimal   @map("eligible_amount") @db.Decimal(12, 2)
+  discountAmount Decimal   @map("discount_amount") @db.Decimal(12, 2)
+  redeemedBy     String?   @map("redeemed_by")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  removedAt      DateTime? @map("removed_at")
+  removedBy      String?   @map("removed_by")
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+  bill     Bill     @relation(fields: [billId], references: [id])
+
+  @@index([tenantId, campaignId])
+  @@index([billId])
+  @@map("campaign_redemptions")
+}
+
+// ── Item 106: staff notices ─────────────────────────────────────────────────
+// The Hospital Admin posts a notice to chosen roles and/or departments for a
+// date range. Targeted staff see it as a banner after login; when it must be
+// acknowledged they press "I have read this". The report lists who has read
+// and acknowledged it, and who has not.
+
+model StaffNotice {
+  id                  String    @id @default(uuid())
+  tenantId            String    @map("tenant_id")
+  title               String    @db.VarChar(200)
+  message             String
+  // Role names (as in the hospital's roles) and department ids. A member of
+  // staff is targeted when their role OR their department is listed.
+  targetRoles         String[]  @default([]) @map("target_roles")
+  targetDepartmentIds String[]  @default([]) @map("target_department_ids")
+  // Inclusive, India dates.
+  startDate           DateTime  @map("start_date") @db.Date
+  endDate             DateTime  @map("end_date") @db.Date
+  mustAcknowledge     Boolean   @default(false) @map("must_acknowledge")
+  // Withdrawn notices stop showing; they are never deleted.
+  withdrawnAt         DateTime? @map("withdrawn_at")
+  withdrawnReason     String?   @map("withdrawn_reason") @db.VarChar(500)
+  createdBy           String?   @map("created_by")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  receipts StaffNoticeReceipt[]
+
+  @@index([tenantId, startDate, endDate])
+  @@map("staff_notices")
+}
+
+// One row per person who has opened a notice: when they first saw it, and
+// when they acknowledged it (if it asks for that).
+model StaffNoticeReceipt {
+  id             String    @id @default(uuid())
+  tenantId       String    @map("tenant_id")
+  noticeId       String    @map("notice_id")
+  userId         String    @map("user_id")
+  readAt         DateTime  @default(now()) @map("read_at")
+  acknowledgedAt DateTime? @map("acknowledged_at")
+
+  notice StaffNotice @relation(fields: [noticeId], references: [id])
+
+  @@unique([noticeId, userId])
+  @@index([tenantId, userId])
+  @@map("staff_notice_receipts")
+}
+
+// ── Item 025: patient self-registration form ────────────────────────────────
+// One per hospital. The Hospital Admin or MRD chooses which fields the public
+// QR form shows and which are required, and writes the consent text. A patient
+// registers from it only after confirming their phone with a code.
+model SelfRegistrationForm {
+  id          String   @id @default(uuid())
+  tenantId    String   @unique @map("tenant_id")
+  enabled     Boolean  @default(false)
+  // { fieldKey: 'hidden' | 'optional' | 'required' } — see self-registration.fields.ts
+  fields      Json     @default("{}")
+  consentText String   @default("") @map("consent_text")
+  updatedBy   String?  @map("updated_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("self_registration_forms")
+}
 
 model AbdmCareContext {
   id                   String    @id @default(uuid())

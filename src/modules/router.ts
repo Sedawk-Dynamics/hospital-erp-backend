@@ -55,6 +55,9 @@ import { disorderRoutes } from './disorders/disorders.routes';
 import { platformBrandingRoutes } from './platform-branding/platform-branding.routes';
 import { hospitalBrandingRoutes } from './hospital-branding/hospital-branding.routes';
 import { hospitalSettingsRoutes } from './hospital-settings/hospital-settings.routes';
+import { campaignRoutes } from './campaigns/campaigns.routes';
+import { staffNoticeRoutes } from './staff-notices/staff-notices.routes';
+import { selfRegistrationRoutes } from './self-registration/self-registration.routes';
 import { gstRoutes } from './gst/gst.routes';
 import { m1Routes } from './abdm/m1/routes';
 import { m2Routes } from './abdm/m2/routes';
@@ -94,6 +97,13 @@ apiRouter.use('/users', authenticate, userTierLimiter, userRouter);
 apiRouter.use('/roles', authenticate, userTierLimiter, roleRouter);
 apiRouter.use('/patients', authenticate, userTierLimiter, patientRoutes);
 apiRouter.use('/dashboard', authenticate, userTierLimiter, dashboardRoutes);
+// Item 096: campaigns and offer codes.
+apiRouter.use('/campaigns', authenticate, userTierLimiter, campaignRoutes);
+// Item 106: staff notices.
+apiRouter.use('/staff-notices', authenticate, userTierLimiter, staffNoticeRoutes);
+// Item 025: patient self-registration. Mixed: the form settings need a sign-in
+// (checked per route), the public QR form does not and is limited per IP.
+apiRouter.use('/self-registration', selfRegistrationRoutes);
 // GST reports + the platform SAC master. Not feature-gated: a hospital that is
 // not GST registered simply sees empty reports, which is the honest answer.
 apiRouter.use('/gst', authenticate, userTierLimiter, gstRoutes);
