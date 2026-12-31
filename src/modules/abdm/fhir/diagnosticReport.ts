@@ -35,7 +35,8 @@ export type DiagnosticReportInput = {
     observations?: {                            // discrete result values -> Observation
         name: Coded;
         valueText?: string;
-        valueQuantity?: { value: number; unit: string };
+        valueQuantity?: { value: number; unit?: string };
+        referenceRange?: string;                // free-text reference range
     }[];
     attachments?: {                             // report files -> presentedForm
         contentType: string;                    // e.g. "application/pdf"
@@ -84,8 +85,9 @@ export function buildDiagnosticReportBundle(input: DiagnosticReportInput) {
             code: codeable(o.name),
             subject: { reference: urn(patId), display: patientName },
             ...(o.valueQuantity
-                ? { valueQuantity: { value: o.valueQuantity.value, unit: o.valueQuantity.unit, system: "http://unitsofmeasure.org" } }
+                ? { valueQuantity: { value: o.valueQuantity.value, ...(o.valueQuantity.unit ? { unit: o.valueQuantity.unit, system: "http://unitsofmeasure.org" } : {}) } }
                 : o.valueText ? { valueString: o.valueText } : {}),
+            ...(o.referenceRange ? { referenceRange: [{ text: o.referenceRange }] } : {}),
         } };
     });
 

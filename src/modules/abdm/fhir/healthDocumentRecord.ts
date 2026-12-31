@@ -37,9 +37,6 @@ const fullName = (p: { firstName: string; lastName?: string }) =>
 
 
 
-
-
-
 export function buildHealthDocumentRecordBundle(input: HealthDocumentRecordInput) {
     const timestamp = input.date ?? now();
     const patientName = fullName(input.patient);

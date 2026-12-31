@@ -13,6 +13,7 @@ import { bundleBuilders } from "../fhir";
 import { generateKeyMaterial, encryptBundle } from "../fidelius/encryption";
 import { buildPatientCareContexts, fetchRecordsForReferences } from "./util/careContextBuilder";
 import * as fhirInput from "../callbacks/m2/util/fhirInputs";
+import { fhirRoutes } from "@/modules/fhir/fhir.routes";
 
 // TODO (loader): map a care context + hiType to the right builder's input by
 // reading the patient's records from our DB. Stub until the loaders are built.
@@ -409,7 +410,6 @@ export const fetchPatientsRecords = async (tenantId: string, patientId: string) 
 
 
 export const pushHealthInformation = async (transactionId: string) => {
-    console.log("[push] start", transactionId);
     const dataPushDetails = await prisma.abdmHipDataPush.findUnique({ where: { transactionId } });
     if (!dataPushDetails) throw new AppError('Data push details not found', 404);
 
@@ -443,7 +443,6 @@ export const pushHealthInformation = async (transactionId: string) => {
     const effFrom = [from, dateFrom].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).pop() ?? null;
     const effTo = [to, dateTo].filter(Boolean).sort((a, b) => +new Date(a!) - +new Date(b!)).shift() ?? null;
     const encounters = await fetchRecordsForReferences(patientId, references, effFrom, effTo);
-    console.log("[push] refs", references, "encounters", encounters.length);
 
 
     const patientInput = await fhirInput.patient(patientId);
@@ -467,10 +466,12 @@ export const pushHealthInformation = async (transactionId: string) => {
                 patient: patientInput,
                 practitioner: (await fhirInput.practitioner(visitId)) ?? { firstName: 'Attending' },
                 organization: organizationInput,
-                medicalHistory: await fhirInput.diagnosis(visitId),
-                medications: await fhirInput.medications(visitId),
+                medicalHistory: await fhirInput.pastMedicalHistory(patientId),
+                medications: await fhirInput.medications(visitId, effFrom, effTo),
                 chiefComplaints: await fhirInput.chiefComplaints(visitId),
                 allergies: await fhirInput.allergies(patientId),
+                investigations: await fhirInput.investigations(visitId),
+                followUps: await fhirInput.followUps(visitId),
             });
             bundles.push({ reference: a.reference, hiType: 'OPConsultation', bundle });
         } else if (a.kind === 'IPD') {
@@ -483,14 +484,21 @@ export const pushHealthInformation = async (transactionId: string) => {
                     start: a.admission?.admissionDate?.toISOString(),
                     end: a.discharge?.createdAt?.toISOString(),
                 },
-                chiefComplaints: await fhirInput.chiefComplaints(visitId),
-                medicalHistory: await fhirInput.diagnosis(visitId),
-                medications: await fhirInput.medications(visitId),
+                chiefComplaints: await fhirInput.ipChiefComplaint(a.admission?.id ?? ''),
+                medicalHistory: await fhirInput.pastMedicalHistory(patientId),
+                medications: await fhirInput.medications(visitId, effFrom, effTo),
+                investigations: (await fhirInput.diagnosticReports(visitId, effFrom, effTo)).map((r) => ({
+                    test: r.report.test,
+                    conclusion: "conclusion" in r.report ? r.report.conclusion : undefined,
+                })),
+                carePlans: await fhirInput.carePlan(a.admission?.id ?? ""),
+                procedures: await fhirInput.procedureSummary(a.admission?.id ?? ""),
+                documents: await fhirInput.dischargeDocument(a.admission?.id ?? ""),
             });
             bundles.push({ reference: a.reference, hiType: 'DischargeSummary', bundle });
         }
 
-        const meds = await fhirInput.medications(visitId);
+        const meds = await fhirInput.medications(visitId, effFrom, effTo);
         const rxPatient = await fhirInput.patientForPrescription(patientId);
         if (meds.length && rxPatient) {
             const doc = await fhirInput.practitioner(visitId);
@@ -506,21 +514,31 @@ export const pushHealthInformation = async (transactionId: string) => {
                         licenseNumber: doc?.licenseNumber,
                     },
                     medications: meds,
+                    conditions: (await fhirInput.diagnosis(visitId)).map((d) => ({
+                        name: d.text,
+                        snomedCode: d.snomedCode,
+                    })),
                 }),
             });
         }
 
         // DiagnosticReport — one bundle per lab order / imaging request on this visit
-        for (const r of await fhirInput.diagnosticReports(visitId)) {
-            bundles.push({
-                reference: a.reference,
-                hiType: 'DiagnosticReport',
-                bundle: bundleBuilders.DiagnosticReport({ patient: patientInput, ...r }),
+        const reports = await fhirInput.diagnosticReports(visitId, effFrom, effTo);
+        for (const r of reports) {
+            const bundle = bundleBuilders.DiagnosticReport({
+                patient: patientInput,
+                date: r.date,
+                interpreter: r.interpreter,
+                report: r.report,
+                lab: r.lab,
+                observations: "observations" in r ? r.observations : undefined,
+                attachments: r.attachments,
             });
+            bundles.push({ reference: a.reference, hiType: 'DiagnosticReport', bundle });
         }
 
         // WellnessRecord — the visit's vitals as one bundle
-        const vitalSigns = await fhirInput.vitals(visitId);
+        const vitalSigns = await fhirInput.vitals(visitId, effFrom, effTo);
         if (vitalSigns.length) {
             bundles.push({
                 reference: a.reference,
@@ -528,6 +546,10 @@ export const pushHealthInformation = async (transactionId: string) => {
                 bundle: bundleBuilders.WellnessRecord({
                     date: a.visit?.createdAt?.toISOString(),
                     patient: patientInput,
+                    author: (await fhirInput.practitioner(visitId)) ?? undefined,
+
+
+
                     vitalSigns,
                 }),
             });
@@ -537,11 +559,31 @@ export const pushHealthInformation = async (transactionId: string) => {
         for (const bill of a.bills) {
             const inv = await fhirInput.invoice(bill.id);
             if (!inv) continue;
-            bundles.push({
-                reference: a.reference,
-                hiType: 'Invoice',
-                bundle: bundleBuilders.Invoice({ patient: patientInput, ...inv }),
+            const bundle = bundleBuilders.Invoice({
+                patient: patientInput,
+                date: inv.date,
+                biller: inv.biller,
+                invoice: inv.invoice,
+                lineItems: inv.lineItems,
             });
+            bundles.push({ reference: a.reference, hiType: 'Invoice', bundle });
+        }
+    }
+
+    // HealthDocument — patient-level uploaded clinical files (referral/external/other),
+    // filtered by consent date range; attached to the first care-context reference.
+    const docRef = references[0];
+    if (docRef) {
+        const docFrom = effFrom ? new Date(effFrom).toISOString() : null;
+        const docTo = effTo ? new Date(effTo).toISOString() : null;
+        for (const d of await fhirInput.healthDocuments(patientId, docFrom, docTo)) {
+            const bundle = bundleBuilders.HealthDocumentRecord({
+                date: d.date,
+                patient: patientInput,
+                author: d.author,
+                documents: [d.document],
+            });
+            bundles.push({ reference: docRef, hiType: 'HealthDocument', bundle });
         }
     }
 
@@ -582,7 +624,6 @@ export const pushHealthInformation = async (transactionId: string) => {
             },
         });
 
-    console.log("[push] posting", entries.length, "entries to", dataPushUrl);
     try {
         await axios.post(
             dataPushUrl,
@@ -591,15 +632,9 @@ export const pushHealthInformation = async (transactionId: string) => {
         );
         await notify('TRANSFERRED', 'DELIVERED', 'Data delivered');
         await prisma.abdmHipDataPush.update({ where: { transactionId }, data: { status: 'TRANSFERRED' } });
-        
-        
-        
-        
-        console.log("[push] done", transactionId);
     } catch (error) {
-        console.log("[push] FAILED at post/notify", transactionId, error);
-        await notify('FAILED', 'ERRORED', 'Data push failed').catch(() => {});
-        await prisma.abdmHipDataPush.update({ where: { transactionId }, data: { status: 'FAILED' } }).catch(() => {});
+        await notify('FAILED', 'ERRORED', 'Data push failed').catch(() => { });
+        await prisma.abdmHipDataPush.update({ where: { transactionId }, data: { status: 'FAILED' } }).catch(() => { });
         throw toAbdmError(error);
     }
 

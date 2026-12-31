@@ -29,6 +29,8 @@ export type PrescriptionInput = {
         dosage?: string;                        // e.g. "1 tablet"
         frequency?: string;                     // e.g. "twice a day"
         duration?: string;                      // e.g. "5 days"
+        route?: string;                         // e.g. "oral"
+        instructions?: string;                  // e.g. "after food"
         conditionRef?: string;                  // urn:uuid of a condition below
     }[];
     conditions?: {
@@ -92,7 +94,7 @@ export function buildPrescriptionBundle(input: PrescriptionInput) {
     // --- MedicationRequests ---
     const medResources = input.medications.map((m) => {
         const id = randomUUID();
-        const dosageText = [m.dosage, m.frequency, m.duration].filter(Boolean).join(" ");
+        const dosageText = [m.dosage, m.frequency, m.duration, m.route, m.instructions].filter(Boolean).join(" ");
         const reason = m.conditionRef && condIdByKey.get(m.conditionRef);
         return {
             fullUrl: urn(id),

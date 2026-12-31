@@ -2312,7 +2312,7 @@ model Patient {
   preferredLanguage  String?             @map("preferred_language") @db.VarChar(50)
   referredBy         String?             @map("referred_by") @db.VarChar(200)
   notes              String?
-  abhaNumber         String?             @unique @map("abha_number") @db.VarChar(20)
+  abhaNumber         String?             @map("abha_number") @db.VarChar(20)
   abhaAddress        String?              @map("abha_address") @db.VarChar(100)
   abhaLinked         Boolean             @default(false) @map("abha_linked")
   abhaLinkedAt       DateTime?           @map("abha_linked_at")
@@ -2429,6 +2429,7 @@ model Patient {
   mccdCertificates          MccdCertificate[]
 
   @@unique([tenantId, mrn])
+  @@unique([tenantId, abhaNumber])
   @@index([mergedIntoId])
   @@map("patients")
 }

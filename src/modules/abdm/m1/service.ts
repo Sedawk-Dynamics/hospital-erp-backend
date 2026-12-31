@@ -257,20 +257,6 @@ export const selectAbha = async (data: selectAbhaType) => {
         txnId: data.txnId,
       }
     })
-
-    // ABDM verify/user returns only tokens; the address comes from the chosen account (sent by the client).
-    if (data.patientId) {
-      await prisma.patient.update({
-        where: { id: data.patientId },
-        data: {
-          abhaNumber: data.abhaNumber,
-          abhaAddress: data.abhaAddress,
-          abhaLinked: true,
-          abhaLinkedAt: new Date(),
-        },
-      });
-    }
-
     return res;
   } catch (error) {
     throw toAbdmError(error)
